@@ -14,7 +14,7 @@ export default defineConfig(({ command, mode }) => {
     }],
     server: {
       proxy: {
-        [`^${escapedPrefix}/(?:_nh-local/api|api/|media/|preview-(?:media|thumbnail)/|catalog-thumbnail/|logo\\.|favicon\\.|(?:download[s]/g|info|community|taxonomy|users|random)(?:/|$))`]: target,
+        [`^${escapedPrefix}/(?:_nh-local/api|api/|media/|preview-(?:media|thumbnail)/|catalog-thumbnail/|logo\\.|favicon\\.|(?:downloads/g|taxonomy|users|random)(?:/|$))`]: target,
       },
     },
   };

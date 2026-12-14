@@ -22,6 +22,7 @@ DIRECTORIES = {
     "groups": "group", "languages": "language", "categories": "category",
 }
 PAGE_SIZE = 50
+DEFAULT_RANDOM_LIMIT = 5
 GALLERY = re.compile(r"/g/([0-9]+)/?")
 TAXONOMY = re.compile(r"/(" + "|".join(DIRECTORIES.values()) + r")/([^/]+)/?")
 LANGUAGES = {"lang-cn": "chinese", "lang-en": "english", "lang-ja": "japanese"}
@@ -46,8 +47,12 @@ def upstream_path(value: str) -> str:
 
 
 def cover_url(value: object) -> str:
+    if isinstance(value, dict):
+        value = value.get("path")
     if not isinstance(value, str):
         return ""
+    if relative := re.fullmatch(r"/?(galleries/[0-9]+/[a-zA-Z0-9_.-]+\.(?:jpe?g|png|gif|webp|avif))", value):
+        return f"https://t1.nhentai.net/{relative[1]}"
     value = "https:" + value if value.startswith("//") else value
     try:
         url = urlsplit(value)
@@ -185,7 +190,9 @@ class CatalogAPI:
         if not (route in {"/", "/search"} or kind or taxonomy or local and route == "/random"):
             raise ValueError("Unknown catalog route")
         if not local:
-            return self.remote_catalog(route, query, sort, page, kind)
+            if kind:
+                return self.remote_directory(kind, query, sort, page)
+            return self.remote_catalog(route, query, sort, page)
         self.library._index_for_synchronous_use()
         if kind:
             sort = selected_sort(sort, {"name", "count"}, "count")
@@ -207,7 +214,11 @@ class CatalogAPI:
                                       sort=selected_sort(sort, {"downloaded", "id"}, "downloaded"))
 
         if route == "/random":
-            records = self.library.random_records()
+            try:
+                limit = min(PAGE_SIZE, max(1, int(params.get("limit", [str(DEFAULT_RANDOM_LIMIT)])[0])))
+            except ValueError:
+                limit = DEFAULT_RANDOM_LIMIT
+            records = self.library.random_records(limit)
             total = len(records)
         else:
             records, total = read(page)
@@ -221,7 +232,34 @@ class CatalogAPI:
         } for record in records]
         return {"items": self.with_status(cards), "entries": [], "page": min(page, pages), "pages": pages, "total": total}
 
-    def remote_catalog(self, route: str, query: str, sort: str, page: int, kind: str | None) -> dict:
+    def remote_directory(self, kind: str, query: str, sort: str, page: int) -> dict:
+        order = "name" if sort == "name" else "popular"
+
+        def read(number: int):
+            response = self.library.public_api_response(f"/api/v2/tags/{kind}?sort={order}&page={number}")
+            if not 200 <= response.status < 300:
+                raise RuntimeError(f"upstream {kind} directory returned HTTP {response.status}")
+            payload = json.loads(response.data)
+            if not isinstance(payload, dict) or not isinstance(payload.get("result"), list):
+                raise RuntimeError(f"upstream {kind} directory response is invalid")
+            return payload, response.stale
+
+        payload, stale = read(page)
+        pages = max(1, payload["num_pages"])
+        if page > pages:
+            page = pages
+            payload, stale = read(page)
+        term = query.casefold()
+        entries = [
+            {"slug": item["slug"], "name": item["name"], "count": item.get("count")}
+            for item in payload["result"]
+            if isinstance(item, dict) and isinstance(item.get("slug"), str) and isinstance(item.get("name"), str)
+            and (term in item["name"].casefold() or term in item["slug"].casefold())
+        ]
+        return {"items": [], "entries": entries, "page": page, "pages": pages,
+                "total": payload.get("total") if not term else None, "stale": stale}
+
+    def remote_catalog(self, route: str, query: str, sort: str, page: int) -> dict:
         params = {}
         if page > 1:
             params["page"] = page
@@ -234,18 +272,10 @@ class CatalogAPI:
             request += "?" + urlencode(params)
         source, stale = self.library.catalog_source(request)
         listing = UpstreamListing(source, route)
-        entries = [item for (item_kind, _), item in listing.taxonomies.items() if item_kind == kind] if kind else []
-        if kind:
-            if query:
-                entries = [entry for entry in entries if query.casefold() in entry["name"].casefold() or query.casefold() in entry["slug"].casefold()]
-            if sort == "name":
-                entries.sort(key=lambda entry: entry["name"].casefold())
-            elif sort == "count":
-                entries.sort(key=lambda entry: -(entry["count"] or 0))
         if re.search(r"no (?:results|galleries|tags)|0 results", source, re.I) is None:
             if not listing.cards and not listing.taxonomies and not re.search(r'pagination|index-container|gallery-container', source, re.I):
                 raise RuntimeError("Upstream listing could not be read")
-        return {"items": self.with_status(list(listing.cards.values())), "entries": entries,
+        return {"items": self.with_status(list(listing.cards.values())), "entries": [],
                 "page": page, "pages": max(page, listing.pages), "total": None, "stale": stale}
 
     def with_status(self, cards: list[dict]) -> list[dict]:
@@ -298,7 +328,7 @@ class CatalogAPI:
             "number": str(index), "image": f"/preview-media/{gallery_id}/{index}",
             "thumbnail": f"/preview-thumbnail/{gallery_id}/{index}",
         } for index in range(1, len(metadata["pages"]) + 1)]
-        thumbnail = cover_url(metadata.get("cover_url"))
+        thumbnail = cover_url(metadata.get("cover") or metadata.get("cover_url"))
         return {"id": gallery_id, "title": title, "secondaryTitle": titles.get("japanese"), "tags": list(tags.values()),
                 "pages": pages, "thumbnail": thumbnail or (pages[0]["thumbnail"] if pages else ""), "state": status}
 
@@ -319,12 +349,14 @@ class CatalogAPI:
             related_id = str(item["id"])
             titles = item.get("title")
             title = (titles.get("english") or titles.get("pretty")) if isinstance(titles, dict) else titles
+            secondary = item.get("japanese_title") or (titles.get("japanese") if isinstance(titles, dict) else None)
+            title = item.get("english_title") or title or secondary or f"Gallery {related_id}"
             languages = [str(tag["name"]).lower() for tag in item.get("tags") or []
                          if isinstance(tag, dict) and tag.get("type") == "language" and tag.get("name")]
-            thumbnail = cover_url(item.get("thumbnail_url") or item.get("cover_url"))
+            thumbnail = cover_url(item.get("thumbnail") or item.get("thumbnail_url") or item.get("cover_url"))
             if not thumbnail and str(item.get("media_id", "")).isdigit():
-                thumbnail = f"https://t.nhentai.net/galleries/{item['media_id']}/thumb.jpg"
-            cards.setdefault(related_id, {"id": related_id, "title": title or f"Gallery {related_id}",
+                thumbnail = cover_url(f"galleries/{item['media_id']}/thumb.jpg")
+            cards.setdefault(related_id, {"id": related_id, "title": title, "secondaryTitle": secondary,
                                           "thumbnail": thumbnail, "languages": languages})
         return {"items": self.with_status(list(cards.values()))}
 

@@ -215,7 +215,7 @@
   dd a:hover { border-color: var(--brand); }
   dd span { color: var(--quiet); margin-inline-start: 5px; }
   .pages { border-top: 1px solid var(--line); padding-top: var(--space-5); }
-  .preview-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 102px), 1fr)); gap: var(--space-3); margin-top: var(--space-3); }
+  .preview-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, max(132px, (100% - 84px) / 8)), 1fr)); gap: var(--space-3); margin-top: var(--space-3); }
   .preview-grid a { border-radius: var(--radius); overflow: hidden; border: 1px solid var(--line); background: var(--rail); text-align: center; font-size: var(--text-sm); color: var(--muted); }
   .preview-grid a:hover { border-color: var(--brand); }
   .preview-grid span { display: block; padding: 3px; }

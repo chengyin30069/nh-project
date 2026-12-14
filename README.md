@@ -19,18 +19,10 @@ are documented in [`doc/docker_server.md`](doc/docker_server.md).
 
 ## Branding
 
-The library server uses the repository-root `logo.png` for its visible header
-logo, browser favicon, Apple touch icon, and legacy `/logo.svg`,
-`/favicon.png`, and `/favicon.ico` requests. The library interface uses a cyan-blue and deep-navy palette. The server
-Docker image copies the same file, so rebuild the image after replacing it.
-
-The host landing page at `/etc/nginx/html/index.html` uses
-`/etc/nginx/html/logo.png` for both its visible logo and favicon. When changing
-the brand image, update the repository copy and install it into the nginx root:
-
-```bash
-sudo install -o root -g root -m 0644 logo.png /etc/nginx/html/logo.png
-```
+The library uses the [official nhentai SVG](https://nhentai.net/logo.svg) by
+default. Place a `logo.png` in the repository root to override the header image,
+favicon, and Apple touch icon. Rebuild the server image after adding, replacing,
+or removing the override.
 
 # Dependencies
 * aria2
@@ -100,7 +92,9 @@ Search results and classifications can switch between **All galleries** and
 **Downloaded**. Local search matches all query concepts. Quotes preserve a
 phrase, configured aliases provide alternatives, and Latin spelling
 correction applies if a concept has no literal match. The SQLite catalog returns
-50 galleries per page. Classifications are counted and paginated on the server.
+50 galleries per page. Adjust **Covers per row** to change the cover size. The
+setting is saved per deployment path. **Random downloads** draws five galleries
+by default and lets you choose a new count before shuffling.
 
 Drag across cards with the left mouse button to select every intersecting
 gallery. The menu shows eligible downloads and deletions. You can also use

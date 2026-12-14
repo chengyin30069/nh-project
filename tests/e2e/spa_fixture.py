@@ -73,6 +73,8 @@ def title(gallery_id):
         return "Coastline Sketches [Uncensored]"
     if gallery_id == 101:
         return "An Almanac of Weather and Other Observations from the Island Coast " * 3
+    if gallery_id == 1000:
+        return "Cloud Forest Study [無修]"
     return f"{TITLES[gallery_id % len(TITLES)]} · {gallery_id}"
 
 
@@ -133,20 +135,23 @@ class FixtureLibrary(LocalLibrary):
         if match := re.fullmatch(r"fixture/([0-9]+)\.png", route):
             return UpstreamResponse(artwork(int(match[1]) % len(COLORS)), "image/png", "utf-8", 200, path)
         if re.fullmatch(r"api/v2/galleries/[0-9]+/related", route):
-            data = json.dumps({"galleries": [metadata(1080), metadata(1081), metadata(1082)]}).encode()
+            cards = [{"id": number, "english_title": title(number), "japanese_title": "",
+                      "thumbnail": f"/fixture/{number}.png"} for number in (1080, 1081, 1082)]
+            data = json.dumps({"result": cards}).encode()
+            return UpstreamResponse(data, "application/json", "utf-8", 200, path)
+        if match := re.fullmatch(r"api/v2/tags/([^/]+)", route):
+            if params.get("sort", [""])[0] not in {"name", "popular"}:
+                return UpstreamResponse(b"", "text/html", "utf-8", 400, path)
+            tags = [item for item in metadata(9)["tags"] if item["type"] == match[1]]
+            data = json.dumps({"result": tags, "num_pages": 1, "total": len(tags)}).encode()
             return UpstreamResponse(data, "application/json", "utf-8", 200, path)
         if match := re.fullmatch(r"api/v2/galleries/([0-9]+)", route):
             data = json.dumps(metadata(int(match[1]))).encode()
             return UpstreamResponse(data, "application/json", "utf-8", 200, path)
         if route == "random":
             return UpstreamResponse(b"", "text/html", "utf-8", 200, "/g/9/")
-        if route in {"info", "community"}:
-            source = f"<html><head><title>{route.title()}</title></head><body><h1>{route.title()}</h1></body></html>"
-        elif route in DIRECTORIES:
-            kind = DIRECTORIES[route]
-            tags = [item for item in metadata(9)["tags"] if item["type"] == kind]
-            entries = "".join(f'<a class="tag" href="{item["url"]}">{item["name"]}<span class="count">782</span></a>' for item in tags)
-            source = f'<html><body><main class="index-container">{entries}</main></body></html>'
+        if route in DIRECTORIES:
+            return UpstreamResponse(b"", "text/html", "utf-8", 400, path)
         else:
             query = params.get("q", [""])[0]
             if query == "error":

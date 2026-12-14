@@ -15,7 +15,7 @@
   const sources = [
     { name: 'Discover', path: '/', icon: Compass },
     { name: 'Downloads', path: '/downloads/', icon: Folder },
-    { name: 'Random 5', path: '/downloads/random/', icon: Shuffle },
+    { name: 'Random downloads', path: '/downloads/random/', icon: Shuffle },
     { name: 'Download queue', path: '/queue/', icon: ListOrdered },
   ];
   const taxonomy = [
@@ -75,8 +75,6 @@
       </div>
       <div class="nav-group secondary">
         <a href={withBase('/settings/')} class:active={current.path === '/settings'} aria-current={current.path === '/settings' ? 'page' : undefined} onclick={() => open = false}><Settings2 size={17} /> Settings</a>
-        <a href={withBase('/info/')}><BookOpen size={16} /> Info</a>
-        <a href={withBase('/community/')}><Users size={16} /> Community</a>
       </div>
     </nav>
   </aside>
@@ -90,7 +88,7 @@
   .topbar { position: sticky; top: 0; z-index: var(--z-header); min-height: var(--header-height); display: grid; grid-template-columns: 203px minmax(0, 1fr) auto; align-items: center; gap: var(--space-5); background: var(--rail); border-bottom: 1px solid var(--line); padding-right: var(--space-5); }
   .identity { display: flex; align-items: center; gap: var(--space-2); padding-left: var(--space-4); }
   .brand { display: inline-flex; gap: 10px; align-items: center; font-weight: 740; letter-spacing: -.02em; font-size: 1.08rem; white-space: nowrap; }
-  .brand img { width: 32px; height: 32px; object-fit: contain; }
+  .brand img { width: auto; max-width: 68px; height: 32px; object-fit: contain; }
   .top-search { min-width: 0; }
   .queue-link :global(svg) { color: var(--brand); }
   .queue-link b { color: var(--brand); }

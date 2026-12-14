@@ -1,8 +1,7 @@
 <script lang="ts">
-  import type { Snippet } from 'svelte';
-  import type { HTMLButtonAttributes } from 'svelte/elements';
+  import type { ComponentProps } from 'svelte';
   import Button from './Button.svelte';
-  let { label, children, ...props }: HTMLButtonAttributes & { label: string; children: Snippet } = $props();
+  let { label, children, ...props }: Omit<ComponentProps<typeof Button>, 'class' | 'element'> & { label: string } = $props();
 </script>
 
 <Button {...props} class="icon" aria-label={label} title={label}>{@render children()}</Button>

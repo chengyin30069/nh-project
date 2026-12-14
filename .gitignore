@@ -13,3 +13,5 @@ frontend/test-results/
 .impeccable/*
 !.impeccable/design.json
 .playwright-mcp/
+
+logo.png

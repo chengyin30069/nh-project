@@ -10,6 +10,7 @@
   import Button from '../components/ui/Button.svelte';
   import Badge from '../components/ui/Badge.svelte';
   import Input from '../components/ui/Input.svelte';
+  import Range from '../components/ui/Range.svelte';
   import Select from '../components/ui/Select.svelte';
   import Skeleton from '../components/ui/Skeleton.svelte';
   import Pagination from '../components/ui/Pagination.svelte';
@@ -21,6 +22,8 @@
   let query = $derived(params.get('q') ?? '');
   let sorting = $derived(params.get('sort') || (info.directory ? 'count' : info.search ? (info.local ? 'relevance' : 'recent') : info.taxonomy ? (info.local ? 'id' : 'recent') : info.local ? 'downloaded' : 'recent'));
   let page = $derived(Number(params.get('page')) || 1);
+  let drawLimit = $derived(Math.max(1, Math.min(50, Math.trunc(Number(params.get('limit'))) || 5)));
+  let drawDraft = $derived(drawLimit);
   let filter = $derived(query);
   let result = $state<Catalog | null>(null);
   let failure = $state('');
@@ -30,7 +33,7 @@
 
   let taxonomyName = $derived(info.taxonomy ? decodeURIComponentSafe(info.taxonomy[2]).replaceAll('-', ' ') : '');
   let heading = $derived(info.directory ? titleCase(info.directory) : info.taxonomy ? titleCase(taxonomyName) : info.random
-    ? 'Random 5 downloads' : info.search ? 'Search results' : info.local ? 'Downloads' : 'Discover');
+    ? 'Random downloads' : info.search ? 'Search results' : info.local ? 'Downloads' : 'Discover');
   let cards = $derived(result?.items.filter(item => !info.local || stateFor(item.state).downloaded) ?? []);
   let total = $derived(result?.total === null || !result ? null : Math.max(0, result.total - (result.items.length - cards.length)));
   let scoped = $derived(info.directory || info.search || info.taxonomy);
@@ -55,6 +58,11 @@
     navigate(urlWith(info.path + (info.path === '/' ? '' : '/'), { q: query, sort }));
   }
 
+  function shuffle() {
+    if (drawDraft === drawLimit) refresh++;
+    else navigate(urlWith('/downloads/random/', { limit: drawDraft }));
+  }
+
   function filterDirectory() {
     clearTimeout(timer);
     navigate(urlWith(info.path + '/', { q: filter.trim(), sort: params.get('sort') ?? undefined }), { scroll: false });
@@ -66,7 +74,7 @@
   }
 
   $effect(() => {
-    const key = { path: info.path, q: query, page, sort: sorting };
+    const key = { path: info.path, q: query, page, sort: sorting, limit: info.random ? drawLimit : undefined };
     const version = refresh;
     const controller = new AbortController();
     result = null;
@@ -104,7 +112,12 @@
     </div>
   </div>
   {#if info.path === '/'}<a class="control" href={withBase('/random/')}><Shuffle size={15} /> Random gallery</a>{/if}
-  {#if info.random}<Button onclick={() => refresh++}><RotateCw size={16} /> Shuffle again</Button>{/if}
+  {#if info.random}
+    <div class="random-tools">
+      <Range label="Random galleries" min={1} max={50} value={drawDraft} oninput={value => drawDraft = value} />
+      <Button onclick={shuffle}><RotateCw size={16} /> Shuffle</Button>
+    </div>
+  {/if}
 </div>
 
 {#snippet filters(selection?: Snippet)}
@@ -170,6 +183,7 @@
   .scope a { display: flex; gap: 6px; align-items: center; padding: 5px 9px; color: var(--muted); border-radius: 4px; font-weight: 640; font-size: var(--text-sm); white-space: nowrap; }
   .scope a:hover { color: var(--ink); }
   .scope .active { background: var(--brand-surface); color: var(--brand); }
+  .random-tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
   .sort { margin-left: auto; display: flex; align-items: center; gap: var(--space-2); color: var(--quiet); }
   form { flex: 1 1 175px; max-width: 330px; }
   form :global(input) { width: 100%; }
@@ -180,7 +194,10 @@
   .directory a span + span { color: var(--muted); font-size: var(--text-xs); }
   @media (max-width: 520px) {
     .page-heading { margin-bottom: var(--space-4); }
+    .filters { gap: var(--space-2); }
     .sort { margin-left: 0; }
+    .scope :global(svg), .sort :global(svg) { display: none; }
+    .sort :global(select) { max-width: 138px; }
     .loading { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   }
 </style>

@@ -9,14 +9,17 @@ import zipfile
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
 from server.catalog_api import CatalogAPI
 from server.nh_server import (
     CacheSettings,
     DownloadManager,
     DEFAULT_ALLOWED_NETWORKS,
+    DEFAULT_LOGO_PATH,
     LocalRedirect,
     LocalLibrary,
+    UpstreamHeaderError,
     UpstreamResponse,
     is_ip_allowed,
     is_valid_gallery_id,
@@ -424,6 +427,20 @@ class LocalLibraryTests(unittest.TestCase):
         values.update(overrides)
         return CacheSettings(**values)
 
+    def test_invalid_upstream_headers_identify_the_setting_without_sending_credentials(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("server.nh_server.urlopen") as fetch:
+            manager = DownloadManager(storage_dir=Path(tmp), autostart=False)
+            cookie = "synthetic=" + "x" * 502 + "…"
+            library = LocalLibrary(manager, env={"NH_COOKIE": cookie}, cache_autostart=False)
+            with self.assertRaisesRegex(UpstreamHeaderError, r"auth\.cookie .*U\+2026 at character 513") as caught:
+                library._fetch_nhentai("/")
+            self.assertNotIn("synthetic=", str(caught.exception))
+
+            library.env["NH_USER_AGENT"] = "Browser …"
+            with self.assertRaisesRegex(UpstreamHeaderError, r"auth\.user_agent .*U\+2026 at character 9"):
+                library._fetch_cdn_image("galleries/1/1.png", 1)
+            fetch.assert_not_called()
+
     def test_rewrite_links_preserves_cdn_images(self):
         with tempfile.TemporaryDirectory() as tmp:
             manager = DownloadManager(storage_dir=Path(tmp), autostart=False)
@@ -782,6 +799,11 @@ class LocalLibraryTests(unittest.TestCase):
             self.assertEqual(len({item["id"] for item in rendered["items"]}), 5)
             self.assertEqual(rendered["pages"], 1)
             self.assertTrue(all(item["state"]["downloaded"] for item in rendered["items"]))
+            count = lambda limit: len(catalog.catalog({"path": ["/downloads/random"], "limit": [limit]})["items"])
+            self.assertEqual(count("3"), 3)
+            self.assertEqual(count("0"), 1)
+            self.assertEqual(count("invalid"), 5)
+            self.assertEqual(count("100"), 7)
 
     def test_nested_cbz_is_extracted_without_removing_archive(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -935,7 +957,9 @@ class LocalLibraryTests(unittest.TestCase):
                 '<script type="module" src="./assets/test-123.js"></script>'
             )
             (dist / "assets/test-123.js").write_bytes(b"export default 123")
-            handler = make_library_handler(library, parse_networks(["127.0.0.1/32"]), base_path="/nh", frontend_dist=dist)
+            custom_logo = Path(tmp) / "logo.png"
+            handler = make_library_handler(library, parse_networks(["127.0.0.1/32"]), base_path="/nh",
+                                           frontend_dist=dist, brand_logo=custom_logo)
             httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
             thread = threading.Thread(target=httpd.serve_forever, daemon=True)
             thread.start()
@@ -952,6 +976,8 @@ class LocalLibraryTests(unittest.TestCase):
                 outside, _ = request("GET", "/")
                 home, home_body = request("GET", "/nh/")
                 asset, asset_body = request("GET", "/nh/_nh-local/app/assets/test-123.js")
+                default_logo, default_logo_body = request("GET", "/nh/logo.png")
+                custom_logo.write_bytes(b"synthetic custom logo")
                 brand_logo, brand_logo_body = request("GET", "/nh/logo.png")
                 legacy_logo, legacy_logo_body = request("GET", "/nh/logo.svg")
                 legacy_favicon, legacy_favicon_body = request("GET", "/nh/favicon.ico")
@@ -965,6 +991,8 @@ class LocalLibraryTests(unittest.TestCase):
                 redirect, _ = request("GET", "/nh/downloads/g/123456/2/?q=test")
                 unknown, _ = request("GET", "/nh/_nh-local/api/unknown")
                 missing, _ = request("GET", "/nh/media/123456/no.jpg")
+                info, _ = request("GET", "/nh/info/")
+                community, _ = request("GET", "/nh/community/")
             finally:
                 httpd.shutdown()
                 httpd.server_close()
@@ -983,7 +1011,12 @@ class LocalLibraryTests(unittest.TestCase):
             self.assertEqual(asset_body, b"export default 123")
             self.assertEqual(unknown.status, 404)
             self.assertEqual(missing.status, 404)
-            expected_logo = (Path(__file__).resolve().parents[1] / "logo.png").read_bytes()
+            self.assertEqual(info.status, 404)
+            self.assertEqual(community.status, 404)
+            self.assertEqual(default_logo.status, 200)
+            self.assertEqual(default_logo.getheader("Content-Type"), "image/svg+xml")
+            self.assertEqual(default_logo_body, DEFAULT_LOGO_PATH.read_bytes())
+            expected_logo = b"synthetic custom logo"
             for response, body in (
                 (brand_logo, brand_logo_body),
                 (legacy_logo, legacy_logo_body),

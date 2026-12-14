@@ -19,7 +19,7 @@ NH Library 是使用 CBZ 儲存的本機書庫、上游匿名圖庫瀏覽及下�
 
 ## 2. 圖庫、閱讀和操作
 
-- Discover、Downloads、搜尋、隨機五本和七種分類目錄共用圖庫元件。卡片保留語言旗子、Decensored 標記、縮圖備援及下載控制。搜尋和分類可切換 All galleries 或 Downloaded。
+- Discover、Downloads、搜尋、隨機下載和七種分類目錄共用圖庫元件。卡片保留語言旗子、Decensored 標記、縮圖備援及下載控制。搜尋和分類可切換 All galleries 或 Downloaded。冊數滑桿預設一列五本，會依可用寬度調整上限。隨機下載預設五本，可在抽取前調整冊數。
 - 已下載清單每頁 50 本，預設以下載時間遞減排序。搜尋支援相符程度、ID、下載時間，並保留目前查詢及排序於 URL。SQLite 分類目錄支援名稱與冊數排序、名稱或 slug 篩選、每頁 100 筆。
 - 本機搜尋涵蓋標題與分類，正規化大小寫、全形字、空格及連字號。每個概念都須命中，明確別名互為替代，雙引號保留片語。拉丁字詞的拼字容錯僅在無字面命中時啟用。別名可放在 `<storage>/.nh-local/search-aliases.yaml`，或以 `NH_SEARCH_ALIASES_FILE` 指定。
 - 左鍵拖曳達 6px 啟動矩形框選，支援四個方向、邊緣自動捲動及 Escape 取消。已下載、執行中、等待中的項目會從下載批次排除，刪除使用一次確認。批次執行後更新個別卡片並回報成功、略過與失敗，保留失敗的 Gallery ID。
@@ -30,7 +30,7 @@ NH Library 是使用 CBZ 儲存的本機書庫、上游匿名圖庫瀏覽及下�
 
 詳細的舊路由及新 API 對照見 [遷移清單](doc/frontend-migration.md)。前端路徑、圖片、舊圖示別名及同源 API 均接受設定的 `base_path`。Python 只有在圖庫頁面路由送出 SPA 入口。編譯後的 JS 與 CSS 使用帶雜湊檔名及 immutable cache，入口本身使用 no-cache。
 
-8765 的 `/health`、`/api/download`、`/api/jobs/{id}`、`/api/queue`、`/api/galleries/status`、`/api/galleries/{id}` 契約沿用。8766 相同下載 API 使用 `/_nh-local/api/`。上游公告、公開社群、使用者公開頁與原站隨機轉址保留 read-only proxy。圖庫主要頁面直接由 Svelte 呈現。
+8765 的 `/health`、`/api/download`、`/api/jobs/{id}`、`/api/queue`、`/api/galleries/status`、`/api/galleries/{id}` 契約沿用。8766 相同下載 API 使用 `/_nh-local/api/`。公開使用者頁與原站隨機轉址保留代理。圖庫主要頁面直接由 Svelte 呈現。
 
 ## 4. SQLite 與索引
 
@@ -90,7 +90,7 @@ YAML 分為 `auth`、`server`、`paths`、`download`、`cache`，拒絕未知區
 
 預設 API／library 埠為 8765／8766；程式預設 allowed networks 包含 localhost、192.168.50.0/24、172.17.0.0/16、100.64.0.0/10，實際可被 YAML／環境／CLI 覆寫。只有 trusted proxy socket peer 可提供 `X-Forwarded-For`，由右往左剝除可信 hop 後驗證來源。8765 拒絕一般瀏覽器 Origin，允許無 Origin 客戶端與 `moz-extension://`；8766 前端使用同源 API。
 
-`server.Dockerfile` 先以 Node.js 22 LTS 與固定版本的 pnpm 執行凍結依賴安裝、型別檢查及 Vite 編譯，再把 `dist/` 複製到 Alpine 3.23 的 Python runtime。第二階段安裝既有下載依賴，並複製 server、現行下載器與 repo 根目錄 `logo.png`。Compose 掛入唯讀設定及 storage，指定 UID/GID、重啟策略與 healthcheck。更換 logo 後必須重建 server image。原始 `Dockerfile` 是另一路下載器 image，不等同 server image。systemd 範例有固定帳號與工作路徑，部署時需配合環境。
+`server.Dockerfile` 先以 Node.js 22 LTS 與固定版本的 pnpm 執行凍結依賴安裝、型別檢查及 Vite 編譯，再把 `dist/` 複製到 Alpine 3.23 的 Python runtime。第二階段安裝既有下載依賴，並複製 server、現行下載器，及存在時的 repo 根目錄 `logo.png`。預設使用隨 server 打包的官網 SVG。Compose 掛入唯讀設定及 storage，指定 UID/GID、重啟策略與 healthcheck。更換 logo 後必須重建 server image。原始 `Dockerfile` 是另一路下載器 image，不等同 server image。systemd 範例有固定帳號與工作路徑，部署時需配合環境。
 
 `deploy/` 提供 nginx 與 Copyparty 範例；它被 gitignore 排除，是本機部署參考，不是已追蹤的 server 原始碼。nginx `/nh/` 保留前綴轉發，server 必須設定對應 base path。現場 `/etc/nginx/html/index.html` 已改成相同品牌配色，並以 `/etc/nginx/html/logo.png` 同時顯示頁面 logo 與 favicon；此二檔不在 Git worktree，替換 repo logo 時需另行同步。實際 compose 掛載應以現場檔案為準。
 

@@ -57,6 +57,8 @@ test('catalog navigation, deep links, search, taxonomy and large pagination', as
   await expect(page.getByRole('combobox', { name: 'Classification scope' })).toHaveValue('remote');
   await page.getByRole('button', { name: 'Show related galleries' }).click();
   await expect(cards(page)).toHaveCount(3);
+  await expect(card(page, '1080').getByRole('link')).toHaveText('Cabin in the Cloud Forest · 1080');
+  await expect.poll(() => card(page, '1080').locator('img').evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
   await drag(page, '1080', '1082');
   await menu(page).getByRole('button', { name: 'Download items (3)' }).click();
   await expect(card(page, '1082').getByText('Downloaded', { exact: true })).toBeVisible({ timeout: 10000 });
@@ -118,12 +120,12 @@ test('ordinary clicks, modified clicks, reverse marquee, menu cancellation and a
   await expect(opened).toHaveURL(/\/nh\/g\/9\//);
   await opened.close();
   await page.bringToFront();
-  await drag(page, '1002', '9');
-  await expect(menu(page).getByText('6 selected', { exact: true })).toBeVisible();
+  await drag(page, '1001', '9');
+  await expect(menu(page).getByText('5 selected', { exact: true })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(menu(page)).not.toBeVisible();
   await expect(page.locator('[data-selected="true"]')).toHaveCount(0);
-  await drag(page, '9', '1002');
+  await drag(page, '9', '1001');
   await page.getByRole('heading', { name: 'Search results' }).click();
   await expect(menu(page)).not.toBeVisible();
 
@@ -214,4 +216,44 @@ test('grid, detail and mobile navigation fit the requested viewports', async ({ 
   await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible();
   await page.getByRole('combobox', { name: 'Default page size' }).selectOption('original');
   expect(errors).toEqual([]);
+});
+
+test('upstream directories, cover density, full titles, and configurable random draws', async ({ page }) => {
+  await page.goto('./tags/');
+  await expect(page.getByRole('link', { name: 'Field notes 782' })).toBeVisible();
+  await page.getByRole('combobox', { name: 'Sort', exact: true }).selectOption('name');
+  await expect(page.getByRole('link', { name: 'Field notes 782' })).toBeVisible();
+  await page.getByRole('link', { name: 'Artists', exact: true }).click();
+  await expect(page.getByRole('link', { name: 'Alice 782' })).toBeVisible();
+
+  await page.goto('./search/');
+  const slider = page.getByRole('slider', { name: 'Covers per row' });
+  const columns = () => page.locator('.gallery-list .grid').first().evaluate(node => getComputedStyle(node).gridTemplateColumns.split(' ').length);
+  await expect.poll(columns).toBe(5);
+  await slider.press('ArrowLeft');
+  await expect.poll(columns).toBe(4);
+  await page.reload();
+  await expect.poll(columns).toBe(4);
+  const longTitle = card(page, '101').locator('.name');
+  expect(await longTitle.evaluate(element => element.scrollHeight <= element.clientHeight)).toBe(true);
+  await expect(card(page, '1000').getByText('Decensored')).toBeVisible();
+  await expect(card(page, '1002').getByRole('button', { name: /^Download / })).toHaveClass(/primary/);
+  await expect(card(page, '101').getByRole('button', { name: /^Delete / })).toHaveClass(/danger/);
+  await expect(page.getByRole('link', { name: 'Community', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('link', { name: 'Info', exact: true })).toHaveCount(0);
+
+  await page.getByRole('link', { name: 'Random downloads', exact: true }).click();
+  await expect(cards(page)).toHaveCount(5);
+  const count = page.getByRole('slider', { name: 'Random galleries' });
+  await count.press('ArrowRight');
+  await count.press('ArrowRight');
+  await page.getByRole('button', { name: 'Shuffle', exact: true }).click();
+  await expect(cards(page)).toHaveCount(7);
+  await expect(page).toHaveURL(/limit=7$/);
+
+  await page.goto('./g/101/');
+  await expect(page.getByRole('heading', { name: 'Page previews', exact: true })).toBeVisible();
+  const previewColumns = await page.locator('.preview-grid').evaluate(element => getComputedStyle(element).gridTemplateColumns.split(' ').length);
+  expect(previewColumns).toBeGreaterThanOrEqual(5);
+  expect(previewColumns).toBeLessThanOrEqual(8);
 });

@@ -12,6 +12,10 @@ chmod 600 config.yaml
 將原本 `cookie.sh` 的 `NH_COOKIE`、`NH_USER_AGENT` 值填入 `auth.cookie` 與
 `auth.user_agent`。Cookie 應使用引號包住；`config.yaml` 已被 `.gitignore` 排除。
 
+若錯誤提到 `latin-1` 或 `U+2026`，請從瀏覽器開發者工具的 Network 面板複製同一筆
+原站成功請求中的完整 `Cookie` 和 `User-Agent` 值。標頭預覽可能用 `…` 縮寫長字串。
+將完整值存回 YAML 後，以 `docker compose up -d --force-recreate nh-server` 重新掛載設定。
+
 設定優先序為：命令列或既有 `NH_*` 環境變數、YAML、程式預設。若沒有 YAML auth，程式仍會讀取專案根目錄的
 `cookie.sh`，因此原本的直接執行方式不會失效。
 

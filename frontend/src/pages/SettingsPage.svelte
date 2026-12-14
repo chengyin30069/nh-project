@@ -1,7 +1,5 @@
 <script lang="ts">
-  import { withBase } from '../app/paths';
   import { preferences, setReaderMode } from '../features/preferences.svelte';
-  import Dropdown from '../components/ui/Dropdown.svelte';
   import Select from '../components/ui/Select.svelte';
 </script>
 
@@ -17,17 +15,6 @@
     </Select>
   </div>
 </section>
-<section>
-  <h2>About</h2>
-  <div>
-    <span>NH Library</span>
-    <Dropdown label="Upstream links">
-      <a class="control ghost" href={withBase('/info/')}>Information</a>
-      <a class="control ghost" href={withBase('/community/')}>Community</a>
-    </Dropdown>
-  </div>
-</section>
-
 <style>
   h1 { margin-bottom: var(--space-5); }
   section { max-width: 740px; border-top: 1px solid var(--line); padding: var(--space-4) 0; }

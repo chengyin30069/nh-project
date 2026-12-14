@@ -124,7 +124,7 @@ components:
 
 The gallery grid is the working surface. Covers, titles, and actions follow the same order on every card so people can scan rows and act on selected galleries. The dark navy chrome and compact controls leave most of the viewport for the collection.
 
-The interface uses English labels and pairs the existing `logo.png` with the NH Library wordmark. Production covers and pages come from the upstream catalog or local library. The synthetic artwork in review captures comes from `tests/e2e/spa_fixture.py` and is used only in that fixture.
+The interface uses English labels and pairs the official nhentai logo with the NH Library wordmark. An optional `logo.png` overrides the default. Production covers and pages come from the upstream catalog or local library. The synthetic artwork in review captures comes from `tests/e2e/spa_fixture.py` and is used only in that fixture.
 
 - The top bar keeps search and queue access together.
 - The navigation rail groups sources and classifications.
@@ -139,11 +139,11 @@ The interface uses English labels and pairs the existing `logo.png` with the NH 
 
 ## Typography
 
-Use the system UI stack with Traditional Chinese and Japanese fallbacks. Titles retain their source language, and tabular figures align counts and IDs. Page headings use the fluid headline size. Section headings organize the grid. Cards reserve two lines for the 0.8125rem title, with 0.75rem metadata below.
+Use the system UI stack with Traditional Chinese and Japanese fallbacks. Titles retain their source language, and tabular figures align counts and IDs. Page headings use the fluid headline size. Section headings organize the grid. Cards wrap complete titles at 0.8125rem, with 0.75rem metadata below.
 
 ## Layout
 
-The desktop shell has a sticky 64px top bar, a 203px rail, and a main region capped at 1820px. The cover grid auto-fills at a 153px column minimum with 14px gaps. At 1700px and above, the minimum is 175px. At 520px and below, it is 130px with 10px gaps.
+The desktop shell has a sticky 64px top bar, a 203px rail, and a main region capped at 1820px. A cover density slider starts at five covers per row. Available width caps the slider at eight columns or fewer. The grid uses 12px gaps and the reader preview grid fits up to eight pages per row.
 
 At 900px and below, navigation opens from the top bar into a drawer. At 580px and below, search spans a second row. The reader puts page controls above a scrollable canvas and reflows its header at 690px and below.
 
@@ -159,7 +159,7 @@ Use 7px corners on controls, 12px on cards and overlays, and 4px on badges. Cont
 
 - **Buttons and fields.** Standard controls have a 36px minimum height. Neutral controls gain a brighter border on hover. The shared cyan focus outline is 2px with a 3px offset. Search marks focus on the containing field. Disabled controls reduce opacity.
 - **Navigation.** Icon and label pairs share a row. Hover lightens the row and its text. The active item uses cyan on a tinted surface and sets `aria-current`.
-- **Gallery card.** The cover and title form the gallery link. A separate footer holds the ID or download status and one download, retry, or delete action. Selected cards use a cyan outline and a checkmark. Card actions and selection targets reach 44px on coarse pointers.
+- **Gallery card.** The cover and title form the gallery link. A separate footer holds the ID or download status and one download, retry, or delete action. Download uses cyan, and delete uses rose on a tinted surface. Selected cards use a cyan outline and a checkmark. Card actions and selection targets reach 44px on coarse pointers.
 - **Batch menu and delete dialog.** The menu shows selection and eligibility counts with the relevant actions. The deletion dialog explains what will be removed and focuses Cancel on open.
 
 ## Do's and Don'ts

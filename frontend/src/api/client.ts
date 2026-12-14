@@ -25,6 +25,7 @@ export interface CatalogParams {
   q?: string;
   sort?: string;
   page?: number;
+  limit?: number;
 }
 
 export const catalogPath = (params: CatalogParams) => urlWith('/catalog', { ...params });

@@ -8,7 +8,7 @@
 | `/downloads/`、`/downloads/search/`、`/downloads/random/`、`/downloads/{type}/{slug}/`、`/downloads/{directory}/` | Svelte 本機圖庫，直接使用既有 SQLite 搜尋及分頁。 |
 | `/g/{id}/`、`/g/{id}/{page}/`、舊 `/downloads/g/…` | Svelte 詳情與讀取器、既有媒體快取與舊路由 302 轉址。 |
 | `/random/` | 使用原站隨機轉址，再進入本機詳情。 |
-| `/info/`、`/community/`、公開使用者及 taxonomy 社群頁 | 沿用唯讀代理。 |
+| 公開使用者頁 | 沿用唯讀代理。 |
 | `/media/`、`/preview-media/`、`/preview-thumbnail/`、`/catalog-thumbnail/`、舊圖示網址 | 沿用媒體和品牌資源。 |
 | 8765 下載、狀態、jobs、queue、delete、health | 沿用 Firefox Extension 與外部 client 的 API。 |
 | `/api/v2/` 與 `/_nh-local/api/` | 保留代理與同源 API，新增下表的資源。 |
@@ -22,7 +22,7 @@
 
 | 方法與相對路徑 | 輸入和回應 |
 | --- | --- |
-| `GET /catalog` | `path`、`q`、`sort`、`page`。回傳 `items`、`entries`、`page`、`pages`、`total` 與上游快取狀態。卡片包含下載狀態。上游沒有總筆數時為 `null`。 |
+| `GET /catalog` | `path`、`q`、`sort`、`page`。隨機下載另接受 `limit`（預設 5，上限 50）。回傳 `items`、`entries`、`page`、`pages`、`total` 與上游快取狀態。卡片包含下載狀態。上游沒有總筆數時為 `null`。 |
 | `GET /catalog/g/{id}` | 詳情、分類、本機與上游計數、媒體頁碼及狀態。 |
 | `GET /catalog/g/{id}/related` | 上游相關圖庫與下載狀態。 |
 | `GET /catalog/g/{id}/{page}` | 目前與下一張圖、可讀頁碼及預覽模式。 |
@@ -32,7 +32,7 @@
 每筆 batch 最多 100 個 ID。回應包含 `counts.succeeded`、`counts.skipped`、
 `counts.failed` 和 `results`。每項結果包含 `id`、`outcome`、`error` 與目前
 `state`。下載的 `succeeded` 表示工作已接受，最終結果由既有 queue 提供。
-上游分類目錄的篩選與排序套用於上游回傳的該頁。已下載分類的篩選、排序與分頁由 SQLite 完成。
+上游分類目錄使用原站 API 的冊數或名稱排序，名稱篩選套用在目前分頁。已下載分類的篩選、排序與分頁由 SQLite 完成。
 
 ## 重現測量
 

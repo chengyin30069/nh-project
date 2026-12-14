@@ -1,3 +1,4 @@
+import json
 import tempfile
 import threading
 import unittest
@@ -5,8 +6,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
-from server.catalog_api import UpstreamListing
-from server.nh_server import DownloadManager
+from server.catalog_api import CatalogAPI, UpstreamListing
+from server.nh_server import DownloadManager, LocalLibrary, ProxyResponse
 
 
 class StructuredCatalogTests(unittest.TestCase):
@@ -27,6 +28,36 @@ class StructuredCatalogTests(unittest.TestCase):
         self.assertEqual(listing.cards["", "9"]["thumbnail"], "")
         self.assertEqual(listing.taxonomies["tag", "field-notes"]["count"], 1250)
         self.assertEqual(listing.pages, 20)
+
+    def test_upstream_directory_uses_api_sort_keys_and_metadata(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            library = LocalLibrary(DownloadManager(storage_dir=Path(tmp), autostart=False), cache_autostart=False)
+            data = json.dumps({"result": [{"type": "tag", "name": "Field notes", "slug": "field-notes", "count": 123}],
+                               "num_pages": 12, "total": 1400}).encode()
+            with patch.object(library, "public_api_response", return_value=ProxyResponse(data, "application/json")) as api:
+                catalog = CatalogAPI(library)
+                directory = catalog.catalog({"path": ["/tags/"], "page": ["2"], "sort": ["count"]})
+                self.assertEqual(directory["entries"], [{"name": "Field notes", "slug": "field-notes", "count": 123}])
+                self.assertEqual((directory["page"], directory["pages"], directory["total"]), (2, 12, 1400))
+                api.assert_called_once_with("/api/v2/tags/tag?sort=popular&page=2")
+                result = catalog.catalog({"path": ["/tags/"], "sort": ["name"], "q": ["missing"]})
+                self.assertEqual(result["entries"], [])
+                self.assertIsNone(result["total"])
+
+    def test_related_cards_read_upstream_titles_and_relative_cdn_thumbnails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            library = LocalLibrary(DownloadManager(storage_dir=Path(tmp), autostart=False), cache_autostart=False)
+            data = json.dumps({"result": [
+                {"id": 10, "media_id": "100", "english_title": "Atlas", "japanese_title": "地図",
+                 "thumbnail": "galleries/100/thumb.webp"},
+                {"id": 11, "english_title": "", "japanese_title": "山の本", "thumbnail": "galleries/101/thumb.jpg"},
+            ]}).encode()
+            with patch.object(library, "public_api_response", return_value=ProxyResponse(data, "application/json")):
+                first, second = CatalogAPI(library).related("9")["items"]
+            self.assertEqual((first["title"], first["secondaryTitle"]), ("Atlas", "地図"))
+            self.assertEqual(first["thumbnail"], "https://t1.nhentai.net/galleries/100/thumb.webp")
+            self.assertFalse(first["state"]["downloaded"])
+            self.assertEqual(second["title"], "山の本")
 
     def test_concurrent_batch_download_is_idempotent(self):
         with tempfile.TemporaryDirectory() as tmp:

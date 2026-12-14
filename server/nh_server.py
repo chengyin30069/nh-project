@@ -43,6 +43,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
 APP_ASSET_PREFIX = "/_nh-local/app/assets/"
 BRAND_LOGO_PATH = PROJECT_ROOT / "logo.png"
+DEFAULT_LOGO_PATH = PROJECT_ROOT / "server" / "static" / "nhentai-logo.svg"
 DEFAULT_ALLOWED_NETWORKS = (
     "192.168.50.0/24",
     "127.0.0.1/32",
@@ -63,7 +64,7 @@ PREVIEW_THUMB_RE = re.compile(r"^/preview-thumbnail/([0-9]+)/([0-9]+)$")
 LOCAL_API_PREFIX = "/_nh-local/api"
 MAX_JSON_BODY_BYTES = 64 * 1024
 BRAND_HEAD_HTML = (
-    '<link rel="icon" type="image/png" href="/logo.png">'
+    '<link rel="icon" href="/logo.png">'
     '<link rel="apple-touch-icon" href="/logo.png">'
     '<meta name="theme-color" content="#008edb">'
 )
@@ -762,6 +763,10 @@ class LocalRedirect(Exception):
         self.no_store = no_store
 
 
+class UpstreamHeaderError(RuntimeError):
+    pass
+
+
 class LocalLibrary:
     PUBLIC_PREFIXES = {
         "artist",
@@ -770,10 +775,8 @@ class LocalLibrary:
         "category",
         "character",
         "characters",
-        "community",
         "group",
         "groups",
-        "info",
         "language",
         "languages",
         "parodies",
@@ -843,13 +846,13 @@ class LocalLibrary:
         if self.indexer.worker is None:
             self.indexer.index_now(repair_remote=False)
 
-    def random_records(self) -> list[dict[str, object]]:
+    def random_records(self, limit: int) -> list[dict[str, object]]:
         self._index_for_synchronous_use()
-        records = self.database.random(5)
+        records = self.database.random(limit)
         with self._random_lock:
             current_ids = tuple(str(record["id"]) for record in records)
-            if current_ids == self._last_random_ids and len(records) == 5:
-                records = self.database.random(5)
+            if current_ids == self._last_random_ids and len(records) == limit:
+                records = self.database.random(limit)
                 current_ids = tuple(str(record["id"]) for record in records)
             self._last_random_ids = current_ids
         return records
@@ -1053,13 +1056,27 @@ class LocalLibrary:
         self.cache.write_html(cache_path, source)
         return source, False
 
-    def _fetch_nhentai(self, path_with_query: str) -> UpstreamResponse:
+    def _upstream_headers(self, *, include_cookie: bool) -> dict[str, str]:
+        fields = [("User-Agent", "auth.user_agent", "NH_USER_AGENT")]
+        if include_cookie:
+            fields.append(("Cookie", "auth.cookie", "NH_COOKIE"))
         headers = {}
-        if self.env.get("NH_COOKIE"):
-            headers["Cookie"] = self.env["NH_COOKIE"]
-        if self.env.get("NH_USER_AGENT"):
-            headers["User-Agent"] = self.env["NH_USER_AGENT"]
-        request = Request(f"https://nhentai.net{path_with_query}", headers=headers)
+        for header, setting, env_key in fields:
+            value = self.env.get(env_key)
+            if not value:
+                continue
+            try:
+                value.encode("latin-1")
+            except UnicodeEncodeError as exc:
+                raise UpstreamHeaderError(
+                    f"{setting} ({env_key}) contains U+{ord(value[exc.start]):04X} "
+                    f"at character {exc.start + 1}. Copy the complete {header} header from the browser."
+                ) from None
+            headers[header] = value
+        return headers
+
+    def _fetch_nhentai(self, path_with_query: str) -> UpstreamResponse:
+        request = Request(f"https://nhentai.net{path_with_query}", headers=self._upstream_headers(include_cookie=True))
         try:
             response = urlopen(request, timeout=20)  # noqa: S310 - fixed upstream host.
         except HTTPError as exc:
@@ -1172,9 +1189,7 @@ class LocalLibrary:
             servers = ["1", "2", "3", "4"]
         offset = (page_number - 1) % len(servers)
         servers = servers[offset:] + servers[:offset]
-        headers = {}
-        if self.env.get("NH_USER_AGENT"):
-            headers["User-Agent"] = self.env["NH_USER_AGENT"]
+        headers = self._upstream_headers(include_cookie=False)
         last_error: Exception | None = None
         safe_path = quote(remote_path.lstrip("/"), safe="/._-")
         for server in servers:
@@ -1468,6 +1483,7 @@ def make_library_handler(
     base_path: str = "",
     *,
     frontend_dist: Path = FRONTEND_DIST,
+    brand_logo: Path = BRAND_LOGO_PATH,
 ) -> type[BaseHTTPRequestHandler]:
     base_path = normalize_base_path(base_path)
     catalog = CatalogAPI(library)
@@ -1498,7 +1514,8 @@ def make_library_handler(
                 return
 
             if path in {"/logo.png", "/logo.svg", "/favicon.png", "/favicon.ico"}:
-                self._send_file(BRAND_LOGO_PATH, cache_control="public, max-age=3600")
+                self._send_file(brand_logo if brand_logo.is_file() else DEFAULT_LOGO_PATH,
+                                cache_control="public, max-age=3600")
                 return
             if path.startswith(APP_ASSET_PREFIX):
                 filename = path.removeprefix(APP_ASSET_PREFIX)
@@ -1724,6 +1741,9 @@ def make_library_handler(
                 else:
                     self._send_json({"error": "not found"}, status=HTTPStatus.NOT_FOUND)
                     return
+            except UpstreamHeaderError as exc:
+                self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_GATEWAY)
+                return
             except ValueError as exc:
                 self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
                 return

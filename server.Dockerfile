@@ -22,7 +22,8 @@ WORKDIR /app
 
 COPY server ./server
 COPY --from=frontend-build /app/frontend/dist ./frontend/dist
-COPY logo.png ./logo.png
+RUN --mount=type=bind,target=/build-context \
+    if [ -f /build-context/logo.png ]; then cp /build-context/logo.png ./logo.png; fi
 COPY nh2_requireCfToken.sh ./nh2_requireCfToken.sh
 RUN chmod 755 /app/nh2_requireCfToken.sh
 

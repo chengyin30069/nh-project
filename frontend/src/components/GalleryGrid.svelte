@@ -4,9 +4,11 @@
   import type { Gallery } from '../api/types';
   import { applyBatch, downloads, refreshStatuses, stateFor } from '../features/downloads.svelte';
   import { marquee } from '../features/marquee';
+  import { preferences, setGalleryColumns } from '../features/preferences.svelte';
   import { eligible } from '../features/selection';
   import type { Box, Point } from '../features/selection';
   import Button from './ui/Button.svelte';
+  import Range from './ui/Range.svelte';
   import GalleryCard from './GalleryCard.svelte';
   import ContextMenu from './ui/ContextMenu.svelte';
   import Dialog from './ui/Dialog.svelte';
@@ -18,6 +20,10 @@
   let selecting = $state(false);
   let confirmation = $state<{ ids: string[]; title?: string } | null>(null);
   let selectionButton = $state<HTMLButtonElement>();
+
+  let gridWidth = $state(0);
+  let availableColumns = $derived(gridWidth ? Math.max(2, Math.min(8, Math.floor((gridWidth + 12) / 142))) : 5);
+  let columns = $derived(Math.min(availableColumns, preferences.galleryColumns));
 
   let chosen = $derived([...new Map(items.filter(item => selected.has(item.id)).map(item => [item.id, stateFor(item.state)])).values()]);
   let downloaded = $derived(chosen.filter(state => state.downloaded).length);
@@ -101,10 +107,13 @@
 <svelte:window onkeydown={key} />
 
 {#snippet selectionControl()}
-  <Button bind:element={selectionButton} onclick={open} aria-expanded={!!anchor} aria-pressed={selecting && !selected.size}>
-    <MousePointer2 size={15} />
-    {selected.size ? `${selected.size} selected · Actions` : selecting ? 'Finish selecting' : 'Select galleries'}
-  </Button>
+  <div class="grid-actions">
+    <Range label="Covers per row" min={1} max={availableColumns} value={columns} oninput={setGalleryColumns} />
+    <Button bind:element={selectionButton} onclick={open} aria-expanded={!!anchor} aria-pressed={selecting && !selected.size}>
+      <MousePointer2 size={15} />
+      {selected.size ? `${selected.size} selected · Actions` : selecting ? 'Finish selecting' : 'Select galleries'}
+    </Button>
+  </div>
 {/snippet}
 
 {#if toolbar}{@render toolbar(selectionControl)}
@@ -119,7 +128,7 @@
   </div>
 {/snippet}
 
-<div class="gallery-list" use:marquee={{
+<div class="gallery-list" bind:clientWidth={gridWidth} style:--columns={columns} use:marquee={{
   update(ids, area) { selected = ids; box = area; },
   complete(point) { box = null; if (selected.size) anchor = point; },
   cancel: clear,
@@ -166,12 +175,13 @@
 
 <style>
   .selection-toolbar { display: flex; justify-content: end; margin: 0 0 var(--space-3); }
+  .grid-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
   .gallery-list { min-width: 0; }
   .gallery-list:global([data-marquee-active]) { user-select: none; cursor: crosshair; }
   .gallery-list:global([data-marquee-active]) :global(a) { cursor: crosshair; }
   section + section { margin-top: var(--space-6); }
   h2 { margin-bottom: var(--space-3); }
-  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--tile-min, 153px)), 1fr)); gap: var(--tile-gap, 14px); }
+  .grid { display: grid; grid-template-columns: repeat(var(--columns), minmax(0, 1fr)); gap: var(--space-3); }
   .marquee { position: fixed; z-index: var(--z-selection); pointer-events: none; border: 1px solid var(--brand); background: #59c9f528; }
   .marquee span { position: absolute; top: 5px; left: 5px; background: var(--brand); color: var(--brand-ink); font-size: var(--text-xs); padding: 2px 5px; border-radius: 4px; font-weight: 700; white-space: nowrap; }
   .menu-summary { display: grid; padding: 7px 8px 9px; border-bottom: 1px solid var(--line); margin-bottom: 4px; }
@@ -179,6 +189,4 @@
   .menu-clear { border-top: 1px solid var(--line); margin-top: 4px; padding-top: 4px; }
   :global([aria-label="Batch actions"] .control) { width: 100%; justify-content: start; }
   :global([aria-label="Batch actions"] .control:has(.lucide-trash-2)) { color: var(--danger); }
-  @media (min-width: 1700px) { .grid { --tile-min: 175px; } }
-  @media (max-width: 520px) { .grid { --tile-min: 130px; --tile-gap: 10px; } }
 </style>
