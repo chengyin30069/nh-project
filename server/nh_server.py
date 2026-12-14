@@ -31,15 +31,17 @@ from urllib.request import Request, urlopen
 
 try:
     from server.library_db import GALLERY_TYPES, LibraryDatabase, LibraryIndexer, parse_gallery_metadata
+    from server.catalog_api import CatalogAPI, DIRECTORIES, TAXONOMY
     from server.config import config_environment, find_config_path, load_yaml_config
 except ModuleNotFoundError:  # Direct execution: python3 server/nh_server.py
     from library_db import GALLERY_TYPES, LibraryDatabase, LibraryIndexer, parse_gallery_metadata
+    from catalog_api import CatalogAPI, DIRECTORIES, TAXONOMY
     from config import config_environment, find_config_path, load_yaml_config
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-LOCAL_UI_CSS_PATH = PROJECT_ROOT / "server" / "static" / "local-ui.css"
-LOCAL_UI_JS_PATH = PROJECT_ROOT / "server" / "static" / "local-ui.js"
+FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
+APP_ASSET_PREFIX = "/_nh-local/app/assets/"
 BRAND_LOGO_PATH = PROJECT_ROOT / "logo.png"
 DEFAULT_ALLOWED_NETWORKS = (
     "192.168.50.0/24",
@@ -54,30 +56,18 @@ GALLERY_PAGE_RE = re.compile(r"^/g/([0-9]+)/?$")
 GALLERY_READER_RE = re.compile(r"^/g/([0-9]+)/([0-9]+)/?$")
 LOCAL_GALLERY_PAGE_RE = re.compile(r"^/downloads/g/([0-9]+)/?$")
 LOCAL_GALLERY_READER_RE = re.compile(r"^/downloads/g/([0-9]+)/([0-9]+)/?$")
-LOCAL_TAXONOMY_RE = re.compile(
-    r"^/downloads/(tag|artist|character|parody|group|language|category)/([^/]+)/?$"
-)
 MEDIA_RE = re.compile(r"^/media/([0-9]+)/([^/]+)$")
 CATALOG_THUMB_RE = re.compile(r"^/catalog-thumbnail/([0-9]+)$")
 PREVIEW_MEDIA_RE = re.compile(r"^/preview-media/([0-9]+)/([0-9]+)$")
 PREVIEW_THUMB_RE = re.compile(r"^/preview-thumbnail/([0-9]+)/([0-9]+)$")
 LOCAL_API_PREFIX = "/_nh-local/api"
-LOCAL_ASSET_PREFIX = "/_nh-local/assets"
 MAX_JSON_BODY_BYTES = 64 * 1024
-LOCAL_CATALOG_PAGE_SIZE = 50
-TAXONOMY_DIRECTORIES = {
-    "tags": "tag", "artists": "artist", "characters": "character", "parodies": "parody",
-    "groups": "group", "languages": "language", "categories": "category",
-}
-LANGUAGE_FLAGS = {"chinese": "🇹🇼", "english": "🇬🇧", "japanese": "🇯🇵"}
 BRAND_HEAD_HTML = (
     '<link rel="icon" type="image/png" href="/logo.png">'
     '<link rel="apple-touch-icon" href="/logo.png">'
     '<meta name="theme-color" content="#008edb">'
 )
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".gif", ".webp"}
-WINDOW_GALLERY_RE = re.compile(r"window\._gallery\s*=\s*JSON\.parse\((?P<value>\"(?:\\.|[^\"\\])*\")\)")
-INTERNAL_HREF_RE = re.compile(r'(?P<prefix>\s(?:href|action)=["\'])(?P<url>/(?!/)[^"\']*)(?P<suffix>["\'])', re.IGNORECASE)
 ROOT_URL_ATTRIBUTE_RE = re.compile(
     r'(?P<prefix>\s(?:href|src|action|poster|data-upstream-href|data-local-href|data-nh-fallback-src)\s*=\s*["\'])(?P<url>/(?!/)[^"\']*)(?P<suffix>["\'])',
     re.IGNORECASE,
@@ -87,56 +77,6 @@ ABS_NHENTAI_HREF_RE = re.compile(
     re.IGNORECASE,
 )
 IMAGE_INDEX_FILENAME = ".images.json"
-ARCHIVE_COVER_RE = re.compile(r'<meta\s+itemprop=["\']image["\']\s+content=["\'](?P<url>(?://|https://)[^"\']+)["\']', re.IGNORECASE)
-ARCHIVE_TITLE_RE = re.compile(r'<meta\s+itemprop=["\']name["\']\s+content=["\'](?P<title>[^"\']+)["\']', re.IGNORECASE)
-LOCAL_NAVIGATION_SCRIPT = """<script>
-(function () {
-  function isLocalHttpUrl(url) {
-    return url.origin === window.location.origin && /^(http|https):$/.test(url.protocol);
-  }
-  document.addEventListener("click", function (event) {
-    var interactive = event.target && event.target.closest
-      ? event.target.closest("button, input, select, textarea, [role='button'], #nh-delete-modal")
-      : null;
-    if (interactive) {
-      return;
-    }
-    var anchor = event.target && event.target.closest ? event.target.closest("a[href]") : null;
-    if (!anchor || anchor.target || anchor.hasAttribute("download")) {
-      return;
-    }
-    var url = new URL(anchor.getAttribute("href"), window.location.href);
-    if (!isLocalHttpUrl(url)) {
-      return;
-    }
-    event.preventDefault();
-    event.stopImmediatePropagation();
-    window.location.assign(url.href);
-  }, true);
-  document.addEventListener("submit", function (event) {
-    var form = event.target;
-    if (!form || !form.action) {
-      return;
-    }
-    var url = new URL(form.action, window.location.href);
-    if (!isLocalHttpUrl(url)) {
-      return;
-    }
-    event.preventDefault();
-    event.stopImmediatePropagation();
-    var method = (form.method || "get").toLowerCase();
-    if (method !== "get") {
-      form.submit();
-      return;
-    }
-    var params = new URLSearchParams(new FormData(form));
-    url.search = params.toString();
-    window.location.assign(url.href);
-  }, true);
-}());
-</script>"""
-
-
 def is_valid_gallery_id(value: object) -> bool:
     return isinstance(value, str) and bool(GALLERY_ID_RE.fullmatch(value))
 
@@ -284,7 +224,7 @@ class DownloadManager:
 
         self.jobs: dict[str, Job] = {}
         self.active_by_gallery_id: dict[str, str] = {}
-        self.gallery_locks: dict[str, threading.Lock] = {}
+        self.gallery_locks: dict[str, threading.RLock] = {}
         self.queued_job_ids: deque[str] = deque()
         self.recent_job_ids: deque[str] = deque(maxlen=30)
         self.lock = threading.RLock()
@@ -305,7 +245,7 @@ class DownloadManager:
         if not is_valid_gallery_id(gallery_id):
             raise ValueError("gallery id must contain digits only")
 
-        with self.lock:
+        with self.gallery_lock(gallery_id), self.lock:
             existing_id = self.active_by_gallery_id.get(gallery_id)
             if existing_id:
                 existing = self.jobs[existing_id]
@@ -383,7 +323,10 @@ class DownloadManager:
     def delete_gallery(self, gallery_id: str) -> dict[str, object]:
         if not is_valid_gallery_id(gallery_id):
             raise ValueError("gallery id must contain digits only")
+        with self.gallery_lock(gallery_id):
+            return self._delete_gallery(gallery_id)
 
+    def _delete_gallery(self, gallery_id: str) -> dict[str, object]:
         with self.lock:
             job_id = self.active_by_gallery_id.get(gallery_id)
             job = self.jobs.get(job_id) if job_id else None
@@ -397,23 +340,22 @@ class DownloadManager:
                 }
 
         deleted_paths: list[str] = []
-        with self.gallery_lock(gallery_id):
-            for path in (
-                self.archive_path(gallery_id),
-                self.folder_path(gallery_id),
-                self.local_html_dir(gallery_id),
-                self.local_metadata_path(gallery_id),
-                self.local_extract_dir(gallery_id),
-                self.local_preview_dir(gallery_id),
-            ):
-                if path.is_dir():
-                    shutil.rmtree(path)
-                    deleted_paths.append(str(path))
-                elif path.exists():
-                    path.unlink()
-                    deleted_paths.append(str(path))
-            if self.gallery_deleted_callback is not None:
-                self.gallery_deleted_callback(gallery_id)
+        for path in (
+            self.folder_path(gallery_id),
+            self.local_html_dir(gallery_id),
+            self.local_metadata_path(gallery_id),
+            self.local_extract_dir(gallery_id),
+            self.local_preview_dir(gallery_id),
+            self.archive_path(gallery_id),
+        ):
+            if path.is_dir():
+                shutil.rmtree(path)
+                deleted_paths.append(str(path))
+            elif path.exists():
+                path.unlink()
+                deleted_paths.append(str(path))
+        if self.gallery_deleted_callback is not None:
+            self.gallery_deleted_callback(gallery_id)
 
         with self.lock:
             if self.active_by_gallery_id.get(gallery_id) == job_id:
@@ -425,6 +367,33 @@ class DownloadManager:
             "blocked": False,
             "deleted_paths": deleted_paths,
         }
+
+    def batch(self, action: str, gallery_ids: list[str]) -> dict[str, object]:
+        results = []
+        counts = dict.fromkeys(("succeeded", "skipped", "failed"), 0)
+        for gallery_id in dict.fromkeys(gallery_ids):
+            outcome = "skipped"
+            error = None
+            with self.gallery_lock(gallery_id):
+                try:
+                    state = self.gallery_status(gallery_id)
+                    busy = state["status"] in {"queued", "running"}
+                    if action == "download" and not state["downloaded"] and not busy:
+                        _job, created = self.submit(gallery_id)
+                        if created:
+                            outcome = "succeeded"
+                    elif action == "delete" and state["downloaded"] and not busy:
+                        result = self.delete_gallery(gallery_id)
+                        if result["deleted"]:
+                            outcome = "succeeded"
+                except Exception as exc:
+                    outcome = "failed"
+                    print(f"batch {action} for {gallery_id} failed: {exc}")
+                    error = f"Could not {action} gallery {gallery_id}"
+                state = self.gallery_status(gallery_id)
+            counts[outcome] += 1
+            results.append({"id": gallery_id, "outcome": outcome, "error": error, "state": state})
+        return {"results": results, "counts": counts}
 
     def archive_path(self, gallery_id: str) -> Path:
         return self.storage_dir / f"{gallery_id}.cbz"
@@ -447,9 +416,9 @@ class DownloadManager:
     def local_preview_dir(self, gallery_id: str) -> Path:
         return self.local_cache_root() / "preview" / gallery_id
 
-    def gallery_lock(self, gallery_id: str) -> threading.Lock:
+    def gallery_lock(self, gallery_id: str) -> threading.RLock:
         with self.lock:
-            return self.gallery_locks.setdefault(gallery_id, threading.Lock())
+            return self.gallery_locks.setdefault(gallery_id, threading.RLock())
 
     def _worker_loop(self) -> None:
         while True:
@@ -845,8 +814,6 @@ class LocalLibrary:
         )
         self._image_indexes: dict[str, tuple[int, tuple[Path, ...]]] = {}
         self._image_index_lock = threading.Lock()
-        self._catalog_records: dict[str, tuple[int, dict[str, object]]] = {}
-        self._catalog_lock = threading.Lock()
         self._last_random_ids: tuple[str, ...] = ()
         self._random_lock = threading.Lock()
         self.database = LibraryDatabase(manager.storage_dir)
@@ -876,139 +843,7 @@ class LocalLibrary:
         if self.indexer.worker is None:
             self.indexer.index_now(repair_remote=False)
 
-    def gallery_html(self, gallery_id: str) -> str:
-        if self.manager.archive_path(gallery_id).exists():
-            rendered = self.local_gallery_html(gallery_id)
-            if rendered is not None:
-                return rendered
-        cache_path = self.manager.local_html_dir(gallery_id) / "cover_page.html"
-        try:
-            source, stale = self._cached_html(cache_path, f"/g/{gallery_id}/")
-        except Exception:
-            if not self.manager.archive_path(gallery_id).exists():
-                raise
-            source = self._archive_cover_html(gallery_id) or self._fallback_gallery_html(gallery_id)
-            stale = False
-        self._cache_metadata(gallery_id, source)
-        return self.rewrite_html(source, stale=stale)
-
-    def local_gallery_html(self, gallery_id: str) -> str | None:
-        self._index_for_synchronous_use()
-        record = self.database.gallery(gallery_id)
-        if record is None and self.manager.archive_path(gallery_id).exists():
-            self.database.index_archive(self.manager.archive_path(gallery_id))
-            record = self.database.gallery(gallery_id)
-        if record is None or not self.manager.archive_path(gallery_id).exists():
-            return None
-        images = self._gallery_images(gallery_id)
-        cover_image = (
-            f'<img class="nh-local-gallery-cover" src="/media/{gallery_id}/{quote(images[0].name)}" '
-            f'alt="{html.escape(str(record["title"]))}">' if images else
-            '<div class="nh-catalog-placeholder">No cover</div>'
-        )
-        cover = f'<a class="nh-local-gallery-cover-link" href="/g/{gallery_id}/1/">{cover_image}</a>'
-        detail_metadata: dict[str, object] = {}
-        try:
-            detail_metadata = self._detail_preview_metadata(gallery_id)
-        except Exception as exc:  # The local archive and reader must remain usable offline.
-            print(f"preview metadata unavailable for {gallery_id}: {exc}")
-        metadata_counts = {
-            (str(tag.get("type")), str(tag.get("slug"))): int(tag["count"])
-            for tag in detail_metadata.get("tags", [])
-            if isinstance(tag, dict)
-            and str(tag.get("type")) in GALLERY_TYPES
-            and isinstance(tag.get("slug"), str)
-            and str(tag.get("count", "")).isdigit()
-        } if isinstance(detail_metadata.get("tags"), list) else {}
-        groups: dict[str, list[str]] = {kind: [] for kind in GALLERY_TYPES}
-        for tag in record.get("tags", []):
-            if not isinstance(tag, dict) or str(tag.get("type")) not in groups:
-                continue
-            kind = str(tag["type"])
-            upstream = str(tag.get("upstream_url") or f'/{kind}/{tag.get("slug", "")}/')
-            slug = str(tag.get("slug") or "")
-            local = f'/downloads/{kind}/{quote(slug)}/'
-            local_count = int(tag.get("local_count") or 0)
-            stored_upstream_count = tag.get("upstream_count")
-            upstream_count = int(stored_upstream_count) if isinstance(stored_upstream_count, int) else -1
-            if upstream_count < 0:
-                upstream_count = metadata_counts.get((kind, slug), -1)
-            groups[kind].append(
-                f'<a class="nh-taxonomy-link" data-upstream-href="{html.escape(upstream)}" '
-                f'data-local-href="{html.escape(local)}" href="{html.escape(local)}">'
-                f'{html.escape(str(tag.get("name") or ""))}'
-                f'<span class="nh-taxonomy-count" data-upstream-count="{upstream_count}" '
-                f'data-local-count="{local_count}">{local_count}</span></a>'
-            )
-        rows = "".join(
-            f'<div class="nh-local-tag-row"><strong>{kind.title()}:</strong><div>{"".join(items)}</div></div>'
-            for kind, items in groups.items() if items
-        )
-        pending = (
-            '<p class="nh-local-index-pending">Metadata indexing is still pending; some fields may be missing.</p>'
-            if record.get("metadata_status") == "pending" else ""
-        )
-        preview_cards = ""
-        if detail_metadata:
-            pages = detail_metadata.get("pages") if isinstance(detail_metadata.get("pages"), list) else []
-            preview_cards = "".join(
-                f'<a class="nh-content-thumbnail" href="/g/{gallery_id}/{number}/">'
-                f'<img loading="lazy" src="/preview-thumbnail/{gallery_id}/{number}" alt="Page {number}"></a>'
-                for item in pages if isinstance(item, dict)
-                for number in [item.get("number")]
-                if isinstance(number, int) and number > 0
-            )
-        title = html.escape(str(record["title"]))
-        secondary_title = html.escape(str(record.get("secondary_title") or ""))
-        subtitle = f'<h2>{secondary_title}</h2>' if secondary_title and secondary_title != title else ""
-        return (
-            f'<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">{BRAND_HEAD_HTML}'
-            f'<title>{title}</title><link rel="stylesheet" href="/_nh-local/assets/local.css">'
-            '<script defer src="/_nh-local/assets/local.js"></script></head><body class="nh-catalog-body" data-nh-downloaded-gallery="true">'
-            f'{self._local_menu_html()}{self._catalog_site_header_html()}'
-            '<main class="nh-local-gallery-page"><section class="nh-local-gallery-panel">'
-            f'<div class="nh-local-gallery-cover-wrap">{cover}</div><div id="info" class="nh-local-gallery-info">'
-            f'<h1>{title}</h1>{subtitle}<p class="nh-local-gallery-id">#{gallery_id}</p>{pending}'
-            '<div class="nh-taxonomy-mode"><span>Tag links:</span><button type="button" data-nh-taxonomy-toggle>Local</button></div>'
-            f'<div class="nh-local-tags">{rows}</div><p><a class="nh-local-reader-button" href="/g/{gallery_id}/1/">Read locally</a></p>'
-            '</div></section>'
-            f'<section class="nh-content-preview"><h2>Preview</h2><div class="nh-content-preview-grid">{preview_cards}</div></section>'
-            '</main></body></html>'
-        )
-
-    def reader_html(self, gallery_id: str, page: str) -> str:
-        if self.manager.archive_path(gallery_id).exists():
-            images = self._gallery_images(gallery_id)
-            local_image = next((path for path in images if path.stem == page), None)
-            return self._local_reader_html(gallery_id, page, images, local_image)
-        try:
-            metadata = self._preview_metadata(gallery_id)
-            pages = metadata.get("pages", [])
-            if not isinstance(pages, list):
-                pages = []
-            page_number = int(page)
-            image_src = f"/preview-media/{gallery_id}/{page_number}" if 1 <= page_number <= len(pages) else None
-            next_page = min(page_number + 1, len(pages)) if pages else page_number
-            next_src = f"/preview-media/{gallery_id}/{next_page}" if next_page != page_number else None
-            return self._reader_shell_html(gallery_id, page_number, len(pages), image_src, next_src, preview=True)
-        except Exception as exc:
-            return self._preview_unavailable_html(gallery_id, str(exc))
-
-    def downloaded_galleries_html(self, page: int, sort: str = "downloaded") -> str:
-        self._index_for_synchronous_use()
-        sort = sort if sort in {"id", "downloaded"} else "downloaded"
-        requested_page = page
-        records, total = self.database.downloaded(page=page, per_page=LOCAL_CATALOG_PAGE_SIZE, sort=sort)
-        page_count = max(1, (total + LOCAL_CATALOG_PAGE_SIZE - 1) // LOCAL_CATALOG_PAGE_SIZE)
-        page = max(1, min(page, page_count))
-        if page != requested_page:
-            records, _total = self.database.downloaded(page=page, per_page=LOCAL_CATALOG_PAGE_SIZE, sort=sort)
-        return self._catalog_page_html(
-            "Downloads", records, page=page, page_count=page_count,
-            base_path=f"/downloads/?sort={sort}", sort=sort,
-        )
-
-    def random_downloaded_html(self) -> str:
+    def random_records(self) -> list[dict[str, object]]:
         self._index_for_synchronous_use()
         records = self.database.random(5)
         with self._random_lock:
@@ -1017,81 +852,7 @@ class LocalLibrary:
                 records = self.database.random(5)
                 current_ids = tuple(str(record["id"]) for record in records)
             self._last_random_ids = current_ids
-        return self._catalog_page_html("Random 5 Downloads", records)
-
-    def local_search_html(self, query: str, page: int, sort: str = "relevance") -> str:
-        self._index_for_synchronous_use()
-        sort = sort if sort in {"relevance", "id", "downloaded"} else "relevance"
-        requested_page = page
-        records, total = self.database.search(query, page=requested_page, per_page=LOCAL_CATALOG_PAGE_SIZE, sort=sort)
-        page_count = max(1, (total + LOCAL_CATALOG_PAGE_SIZE - 1) // LOCAL_CATALOG_PAGE_SIZE)
-        page = max(1, min(requested_page, page_count))
-        if page != requested_page:
-            records, _total = self.database.search(query, page=page, per_page=LOCAL_CATALOG_PAGE_SIZE, sort=sort)
-        title = f'Search: "{query}"' if query else "All Downloads"
-        base = f"/downloads/search/?q={quote(query)}&sort={sort}"
-        return self._catalog_page_html(title, records, page=page, page_count=page_count, base_path=base, search_query=query, sort=sort)
-
-    def local_taxonomy_html(self, taxonomy_type: str, slug: str, page: int, sort: str = "id") -> str | None:
-        self._index_for_synchronous_use()
-        sort = sort if sort in {"id", "downloaded"} else "id"
-        requested_page = page
-        name, records, total = self.database.taxonomy(
-            taxonomy_type, slug, page=requested_page, per_page=LOCAL_CATALOG_PAGE_SIZE, sort=sort
-        )
-        if name is None:
-            name = slug.replace("-", " ")
-        page_count = max(1, (total + LOCAL_CATALOG_PAGE_SIZE - 1) // LOCAL_CATALOG_PAGE_SIZE)
-        page = max(1, min(requested_page, page_count))
-        if page != requested_page:
-            name, records, total = self.database.taxonomy(
-                taxonomy_type, slug, page=page, per_page=LOCAL_CATALOG_PAGE_SIZE, sort=sort
-            )
-            name = name or slug.replace("-", " ")
-        return self._catalog_page_html(
-            f"{taxonomy_type.title()}: {name}", records, page=page, page_count=page_count,
-            base_path=f"/downloads/{taxonomy_type}/{quote(slug)}/?sort={sort}", sort=sort,
-        )
-
-    def taxonomy_directory_html(self, directory: str, query: str, page: int, sort: str) -> str:
-        self._index_for_synchronous_use()
-        kind = TAXONOMY_DIRECTORIES[directory]
-        sort = sort if sort in {"count", "name"} else "count"
-        records, total = self.database.taxonomy_directory(kind, query=query, sort=sort, page=page)
-        page_count = max(1, (total + 99) // 100)
-        page = min(max(1, page), page_count)
-        route = f"/downloads/{directory}/"
-        def page_url(number: int) -> str:
-            return html.escape(f"{route}?q={quote(query)}&sort={sort}&page={number}")
-        entries = "".join(
-            f'<a class="nh-taxonomy-link" href="/downloads/{kind}/{quote(str(record["slug"]), safe="")}/">'
-            f'<span>{html.escape(str(record["name"]))}</span>'
-            f'<span class="nh-taxonomy-count" title="{record["count"]} local galleries">{record["count"]:,}</span></a>'
-            for record in records
-        ) or '<p class="nh-catalog-empty">No downloaded classifications found.</p>'
-        pagination = (f'<a href="{page_url(page - 1)}">Prev</a>' if page > 1 else "")
-        pagination += f'<span>Page {page} / {page_count}</span>'
-        if page < page_count:
-            pagination += f'<a href="{page_url(page + 1)}">Next</a>'
-        options = "".join(
-            f'<option value="{value}"' + (' selected' if sort == value else '') + f'>{label}</option>'
-            for value, label in (("count", "Count ↓"), ("name", "Name A–Z"))
-        )
-        return (
-            f'<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">{BRAND_HEAD_HTML}'
-            f'<title>Downloaded {directory.title()}</title><link rel="stylesheet" href="/_nh-local/assets/local.css">'
-            '<script defer src="/_nh-local/assets/local.js"></script></head><body class="nh-catalog-body">'
-            f'{self._local_menu_html()}{self._catalog_site_header_html()}'
-            f'<main class="nh-catalog-page"><section class="nh-catalog-panel"><h1>Downloaded {directory.title()}</h1>'
-            f'<p class="nh-directory-summary">{total:,} classifications in your downloaded library</p>'
-            f'<form class="nh-directory-filter" action="{route}" method="get">'
-            f'<label>Find a classification<input type="search" name="q" value="{html.escape(query, quote=True)}" placeholder="Name or slug"></label>'
-            f'<label>Sort<select name="sort">{options}</select></label><button type="submit">Search</button></form>'
-            f'<div class="nh-taxonomy-directory">{entries}</div><nav class="nh-catalog-pagination" aria-label="Pagination">{pagination}'
-            f'<form class="nh-page-jump" action="{route}" method="get"><input type="hidden" name="q" value="{html.escape(query, quote=True)}">'
-            f'<input type="hidden" name="sort" value="{sort}"><label>Page <input type="number" name="page" min="1" max="{page_count}" value="{page}" aria-label="Page number"></label>'
-            '<button type="submit">Go</button></form></nav></section></main></body></html>'
-        )
+        return records
 
     def preview_media_path(self, gallery_id: str, page: str) -> Path | None:
         if self.manager.archive_path(gallery_id).exists():
@@ -1252,57 +1013,23 @@ class LocalLibrary:
             flags=re.IGNORECASE,
         )
         rewritten = ABS_NHENTAI_HREF_RE.sub(r"\g<prefix>\g<url>\g<suffix>", source)
-        rewritten = INTERNAL_HREF_RE.sub(lambda match: f"{match.group('prefix')}{match.group('url')}{match.group('suffix')}", rewritten)
         rewritten = re.sub(r'(?P<quote>["\'])(?:(?:\.\./)|(?:\./))+_app/', r'\g<quote>/_app/', rewritten)
-        rewritten = self._inject_local_navigation(rewritten)
-        rewritten = self._inject_local_menu(rewritten)
+        rewritten = re.sub(r"(<head\b[^>]*>)", rf"\1{BRAND_HEAD_HTML}", rewritten, count=1, flags=re.IGNORECASE)
+        menu = '<nav><a href="/">Discover</a> · <a href="/downloads/">Downloads</a> · <a href="/queue/">Queue</a></nav>'
+        rewritten = re.sub(r"(<body\b[^>]*>)", rf"\1{menu}", rewritten, count=1, flags=re.IGNORECASE)
         if stale:
             banner = '<div class="nh-local-stale">Upstream unavailable — showing cached content.</div>'
             rewritten = re.sub(r"(<body\b[^>]*>)", rf"\1{banner}", rewritten, count=1, flags=re.IGNORECASE)
         return rewritten
 
-    def _inject_local_navigation(self, source: str) -> str:
-        if "data-nh-local-navigation" in source:
-            return source
-        assets = (
-            BRAND_HEAD_HTML
-            + '<link data-nh-local-navigation="true" rel="stylesheet" href="/_nh-local/assets/local.css">'
-            + LOCAL_NAVIGATION_SCRIPT.replace("<script>", '<script data-nh-local-navigation="true">', 1)
-            + '<script defer src="/_nh-local/assets/local.js"></script>'
-        )
-        if "<head>" in source:
-            return source.replace("<head>", f"<head>{assets}", 1)
-        if "<head " in source:
-            return re.sub(r"(<head\b[^>]*>)", rf"\1{assets}", source, count=1, flags=re.IGNORECASE)
-        return f"{assets}{source}"
-
-    def _local_menu_html(self) -> str:
-        return (
-            '<nav class="nh-local-menu" data-nh-local-menu="true">'
-            '<a href="/">Home</a><a href="/downloads/">Downloads</a>'
-            '<a href="/downloads/random/">Random 5</a></nav>'
-        )
-
-    def _inject_local_menu(self, source: str) -> str:
-        if "data-nh-local-menu" in source:
-            return source
-        menu = self._local_menu_html()
-        if re.search(r"<body\b", source, flags=re.IGNORECASE):
-            return re.sub(r"(<body\b[^>]*>)", rf"\1{menu}", source, count=1, flags=re.IGNORECASE)
-        return f"{menu}{source}"
-
-    def _cached_html(self, cache_path: Path, upstream_path: str) -> tuple[str, bool]:
-        cached = self.cache.read_html(cache_path)
-        if cached is not None and cached[1]:
-            return cached[0], False
+    def catalog_source(self, path: str) -> tuple[str, bool]:
         try:
-            source = self._fetch_nhentai_html(upstream_path)
-        except Exception:
-            if cached is not None:
-                return cached[0], True
-            raise
-        self.cache.write_html(cache_path, source)
-        return source, False
+            return self._cached_proxy_html(path)
+        except LocalRedirect as redirect:
+            original, target = urlparse(path), urlparse(redirect.location)
+            if target.path.rstrip("/") != original.path.rstrip("/") or not self.is_public_html_path(redirect.location):
+                raise RuntimeError("Upstream catalog redirected outside the requested listing") from redirect
+            return self._cached_proxy_html(redirect.location)
 
     def _cached_proxy_html(self, path_with_query: str) -> tuple[str, bool]:
         cache_path = self.cache.proxy_path(path_with_query)
@@ -1325,12 +1052,6 @@ class LocalLibrary:
             raise
         self.cache.write_html(cache_path, source)
         return source, False
-
-    def _fetch_nhentai_html(self, path_with_query: str) -> str:
-        response = self._fetch_nhentai(path_with_query)
-        if response.status >= 400:
-            raise RuntimeError(f"upstream returned HTTP {response.status}")
-        return response.data.decode(response.charset, "replace")
 
     def _fetch_nhentai(self, path_with_query: str) -> UpstreamResponse:
         headers = {}
@@ -1376,32 +1097,30 @@ class LocalLibrary:
         suffix = Path(path).suffix.lower()
         return suffix in {"", ".html"}
 
-    def _cache_metadata(self, gallery_id: str, source: str) -> None:
-        metadata = parse_gallery_metadata(source, gallery_id)
-        if metadata is None:
-            return
-        path = self.manager.local_metadata_path(gallery_id)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
-        temp.write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(temp, path)
-        self.cache.cleanup()
-
     def _preview_metadata(self, gallery_id: str) -> dict[str, object]:
         path = self.manager.local_preview_dir(gallery_id) / "metadata.json"
         try:
-            metadata = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(metadata, dict) and str(metadata.get("id")) == gallery_id:
-                path.touch()
-                return metadata
-        except (FileNotFoundError, json.JSONDecodeError, OSError):
+            metadata = self._normalize_preview_metadata(json.loads(path.read_bytes()), gallery_id)
+            path.touch()
+            return metadata
+        except (OSError, ValueError):
             pass
-        response = self.public_api_response(f"/api/v2/galleries/{gallery_id}")
-        if response.status < 200 or response.status >= 300:
-            raise RuntimeError(f"upstream metadata returned HTTP {response.status}")
-        metadata = json.loads(response.data)
-        if not isinstance(metadata, dict) or str(metadata.get("id")) != gallery_id or not isinstance(metadata.get("pages"), list):
-            raise ValueError("upstream gallery metadata is invalid")
+        try:
+            response = self.public_api_response(f"/api/v2/galleries/{gallery_id}")
+            if not 200 <= response.status < 300:
+                raise RuntimeError(f"upstream metadata returned HTTP {response.status}")
+            metadata = self._normalize_preview_metadata(json.loads(response.data), gallery_id)
+        except (OSError, RuntimeError, ValueError) as api_error:
+            try:
+                metadata = self._normalize_preview_metadata(
+                    json.loads(self.manager.local_metadata_path(gallery_id).read_bytes()), gallery_id
+                )
+            except (OSError, ValueError):
+                cached_html = self.manager.local_html_dir(gallery_id) / "cover_page.html"
+                cached = self.cache.read_html(cached_html)
+                if cached is None:
+                    raise api_error
+                metadata = self._normalize_preview_metadata(parse_gallery_metadata(cached[0], gallery_id), gallery_id)
         path.parent.mkdir(parents=True, exist_ok=True)
         temp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
         temp.write_text(json.dumps(metadata, ensure_ascii=False), encoding="utf-8")
@@ -1409,29 +1128,36 @@ class LocalLibrary:
         self.cache.cleanup()
         return metadata
 
-    def _detail_preview_metadata(self, gallery_id: str) -> dict[str, object]:
-        source = self._archive_cover_html(gallery_id) or ""
-        metadata = parse_gallery_metadata(source, gallery_id)
-        if isinstance(metadata, dict) and isinstance(metadata.get("pages"), list):
+    @staticmethod
+    def _normalize_preview_metadata(metadata: object, gallery_id: str) -> dict[str, object]:
+        if not isinstance(metadata, dict) or str(metadata.get("id")) != gallery_id:
+            raise ValueError("upstream gallery metadata is invalid")
+        if isinstance(metadata.get("pages"), list):
             return metadata
-        if isinstance(metadata, dict):
-            images = metadata.get("images")
-            legacy_pages = images.get("pages") if isinstance(images, dict) else None
-            media_id = str(metadata.get("media_id") or "")
-            if isinstance(legacy_pages, list) and media_id.isdigit():
-                extensions = {"j": ".jpg", "p": ".png", "g": ".gif", "w": ".webp"}
-                pages = []
-                for number, item in enumerate(legacy_pages, 1):
-                    if not isinstance(item, dict) or item.get("t") not in extensions:
-                        continue
-                    suffix = extensions[str(item["t"])]
-                    pages.append({
-                        "number": number,
-                        "thumbnail": f"galleries/{media_id}/{number}t{suffix}",
-                    })
-                if pages:
-                    return {**metadata, "pages": pages}
-        return self._preview_metadata(gallery_id)
+        images = metadata.get("images")
+        legacy_pages = images.get("pages") if isinstance(images, dict) else None
+        media_id = str(metadata.get("media_id") or "")
+        if not isinstance(legacy_pages, list) or not media_id.isdigit():
+            raise ValueError("upstream gallery metadata has no pages")
+        extensions = {"j": ".jpg", "p": ".png", "g": ".gif", "w": ".webp"}
+        pages = []
+        for number, item in enumerate(legacy_pages, 1):
+            suffix = extensions.get(str(item.get("t"))) if isinstance(item, dict) else None
+            if not suffix:
+                pages.append({"number": number})
+                continue
+            pages.append({"number": number, "path": f"galleries/{media_id}/{number}{suffix}",
+                          "thumbnail": f"galleries/{media_id}/{number}t{suffix}"})
+        return {**metadata, "pages": pages}
+
+    def _detail_preview_metadata(self, gallery_id: str, *, fetch_remote: bool = True) -> dict[str, object]:
+        source = self._archive_cover_html(gallery_id) or ""
+        try:
+            return self._normalize_preview_metadata(parse_gallery_metadata(source, gallery_id), gallery_id)
+        except ValueError:
+            if not fetch_remote:
+                return {}
+            return self._preview_metadata(gallery_id)
 
     def _fetch_cdn_image(self, remote_path: str, page_number: int) -> bytes:
         return self._fetch_cdn_asset(remote_path, page_number, subdomain="i", max_bytes=100 * 1024 * 1024)
@@ -1524,142 +1250,6 @@ class LocalLibrary:
         except (OSError, zipfile.BadZipFile, KeyError):
             return None
 
-    def _downloaded_archives(self) -> list[Path]:
-        archives = [path for path in self.manager.storage_dir.glob("*.cbz") if is_valid_gallery_id(path.stem)]
-        return sorted(archives, key=lambda path: (path.stat().st_mtime_ns, int(path.stem)), reverse=True)
-
-    def _archive_catalog_record(self, archive: Path) -> dict[str, object]:
-        stamp = archive.stat().st_mtime_ns
-        with self._catalog_lock:
-            cached = self._catalog_records.get(archive.stem)
-        if cached is not None and cached[0] == stamp:
-            return cached[1]
-        source = self._archive_cover_html(archive.stem) or ""
-        metadata: dict[str, object] = {}
-        match = WINDOW_GALLERY_RE.search(source)
-        if match:
-            try:
-                parsed = json.loads(json.loads(match.group("value")))
-                if isinstance(parsed, dict):
-                    metadata = parsed
-            except json.JSONDecodeError:
-                pass
-        title_data = metadata.get("title")
-        title = f"Gallery {archive.stem}"
-        if isinstance(title_data, dict):
-            title = str(title_data.get("english") or title_data.get("pretty") or title)
-        elif title_match := ARCHIVE_TITLE_RE.search(source):
-            title = html.unescape(title_match.group("title"))
-        cover_match = ARCHIVE_COVER_RE.search(source)
-        cover_url = cover_match.group("url") if cover_match else ""
-        if cover_url.startswith("//"):
-            cover_url = f"https:{cover_url}"
-        record: dict[str, object] = {
-            "id": archive.stem,
-            "title": title,
-            "cover_url": cover_url,
-            "downloaded_at": archive.stat().st_mtime,
-        }
-        with self._catalog_lock:
-            self._catalog_records[archive.stem] = (stamp, record)
-        return record
-
-    def _catalog_page_html(
-        self,
-        title: str,
-        records: list[dict[str, object]],
-        *,
-        page: int | None = None,
-        page_count: int | None = None,
-        base_path: str = "/downloads/",
-        search_query: str = "",
-        sort: str | None = None,
-    ) -> str:
-        cards = []
-        languages = self.database.languages([str(record["id"]) for record in records])
-        for record in records:
-            gallery_id = html.escape(str(record["id"]))
-            gallery_title = html.escape(str(record["title"]))
-            search_titles = html.escape("\n".join(str(record.get(key) or "") for key in ("title_english", "title_japanese", "title_pretty")), quote=True)
-            cover_url = html.escape(str(record.get("cover_url") or ""))
-            local_thumbnail = f"/catalog-thumbnail/{gallery_id}"
-            flags = " ".join(dict.fromkeys(
-                LANGUAGE_FLAGS[language] for language in languages.get(str(record["id"]), [])
-                if language in LANGUAGE_FLAGS
-            ))
-            prefix = f'<span class="nh-language-flags">{flags}</span> ' if flags else ""
-            image = (
-                f'<img loading="lazy" src="{cover_url}" alt="{gallery_title}" '
-                f'data-nh-fallback-src="{local_thumbnail}" '
-                'onerror="this.onerror=null;this.src=this.dataset.nhFallbackSrc;">'
-                if cover_url else
-                f'<img loading="lazy" src="{local_thumbnail}" alt="{gallery_title}">'
-            )
-            cards.append(
-                f'<div class="gallery" data-nh-titles="{search_titles}"><a class="cover" href="/g/{gallery_id}/">{image}'
-                f'<div class="caption">{prefix}{gallery_title}</div></a></div>'
-            )
-        if not cards:
-            cards.append('<p class="nh-catalog-empty">No downloaded galleries found.</p>')
-        pagination = ""
-        sort_controls = ""
-        if sort is not None:
-            route = urlparse(base_path).path
-            query_part = f"q={quote(search_query)}&" if route == "/downloads/search/" else ""
-            sort_controls = '<nav class="nh-catalog-sort" aria-label="Sort downloads">Sort: ' + "".join(
-                f'<a href="{html.escape(route)}?{html.escape(query_part)}sort={value}"'
-                + (' aria-current="true"' if value == sort else '')
-                + f'>{label}</a>'
-                for value, label in (
-                    (("relevance", "Relevance"), ("id", "ID ↓"), ("downloaded", "Downloaded ↓"))
-                    if route == "/downloads/search/" else (("id", "ID ↓"), ("downloaded", "Downloaded ↓"))
-                )
-            ) + '</nav>'
-        if page is not None and page_count is not None:
-            links = []
-            separator = "&amp;" if "?" in base_path else "?"
-            if page > 1:
-                links.append(f'<a href="{html.escape(base_path)}{separator}page={page - 1}">Prev</a>')
-            links.append(f"<span>Page {page} / {page_count}</span>")
-            if page < page_count:
-                links.append(f'<a href="{html.escape(base_path)}{separator}page={page + 1}">Next</a>')
-            parsed_base = urlparse(base_path)
-            hidden_fields = "".join(
-                f'<input type="hidden" name="{html.escape(name)}" value="{html.escape(value)}">'
-                for name, values in parse_qs(parsed_base.query, keep_blank_values=True).items()
-                for value in values
-            )
-            links.append(
-                f'<form class="nh-page-jump" action="{html.escape(parsed_base.path)}" method="get">'
-                f'{hidden_fields}<label>Page <input type="number" name="page" min="1" max="{page_count}" '
-                f'value="{page}" inputmode="numeric" aria-label="Page number"></label>'
-                '<button type="submit">Go</button></form>'
-            )
-            pagination = f'<nav class="nh-catalog-pagination">{"".join(links)}</nav>'
-        return (
-            f"<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">{BRAND_HEAD_HTML}"
-            f"<title>{html.escape(title)}</title>"
-            '<link rel="stylesheet" href="/_nh-local/assets/local.css"><script defer src="/_nh-local/assets/local.js"></script>'
-            "</head><body class=\"nh-catalog-body\">"
-            f"{self._local_menu_html()}{self._catalog_site_header_html(search_query)}"
-            f'<main class="nh-catalog-page"><section class="nh-catalog-panel"><h1><span aria-hidden="true">▰</span> {html.escape(title)}</h1>'
-            f'{sort_controls}<div class="nh-catalog-grid">{"".join(cards)}</div>{pagination}</section></main></body></html>'
-        )
-
-    def _catalog_site_header_html(self, query: str = "") -> str:
-        taxonomy_links = "".join(
-            f'<a href="/downloads/{directory}/">{directory.title()}</a>' for directory in TAXONOMY_DIRECTORIES
-        )
-        return (
-            '<header class="nh-catalog-site-header"><a class="nh-catalog-logo" href="/" aria-label="Home">'
-            '<img src="/logo.png" alt="Local gallery"></a>'
-            '<form class="nh-catalog-search" action="/downloads/search/" method="get">'
-            f'<input type="search" name="q" value="{html.escape(query)}" aria-label="Search local downloads" autocomplete="off">'
-            '<button type="submit" aria-label="Search">⌕</button></form>'
-            '<nav class="nh-catalog-primary-nav" aria-label="Downloaded classifications"><a href="/random/">Random</a>'
-            f'{taxonomy_links}<a href="/community/taxonomy/">Community</a></nav></header>'
-        )
-
     def _gallery_images(self, gallery_id: str) -> list[Path]:
         extract_dir = self._ensure_extracted(gallery_id)
         if extract_dir is None:
@@ -1719,100 +1309,6 @@ class LocalLibrary:
         temp = index_path.with_name(f".{index_path.name}.{uuid.uuid4().hex}.tmp")
         temp.write_text(json.dumps(entries, ensure_ascii=False), encoding="utf-8")
         os.replace(temp, index_path)
-
-    def _fallback_gallery_html(self, gallery_id: str) -> str:
-        title = f"Gallery {gallery_id}"
-        images = self._gallery_images(gallery_id)
-        cover = f'<img src="/media/{gallery_id}/{quote(images[0].name)}" alt="{html.escape(title)}">' if images else ""
-        return (
-            f"<!doctype html><html><head>{BRAND_HEAD_HTML}"
-            f"<title>{html.escape(title)}</title>"
-            '<link rel="stylesheet" href="/_nh-local/assets/local.css"></head><body class="nh-catalog-body">'
-            f"{self._local_menu_html()}{self._catalog_site_header_html()}"
-            '<main class="nh-local-gallery-panel">'
-            f"<h1>{html.escape(title)}</h1>"
-            f"{cover}<p>Local archive: {html.escape(self.manager.archive_path(gallery_id).name)} · {len(images)} pages</p>"
-            f'<p><a class="nh-local-reader-button" href="/g/{gallery_id}/1/">Open reader</a></p></main>'
-            "</body></html>"
-        )
-
-    def _download_required_html(self, gallery_id: str) -> str:
-        title = f"Gallery {gallery_id} is not downloaded"
-        return self.rewrite_html(
-            "<!doctype html><html><head>"
-            f"<title>{html.escape(title)}</title>"
-            "<style>body{margin:0;background:#111;color:#eee;text-align:center;font-family:sans-serif;padding:10vh 20px}"
-            "a{color:#ff4774}</style></head><body>"
-            f"<main id=\"info\"><h1>{html.escape(title)}</h1>"
-            "<p>Full-size pages are available only after the CBZ has been downloaded.</p>"
-            f"<p><a href=\"/g/{gallery_id}/\">Back to gallery</a></p></main></body></html>"
-        )
-
-    def _local_reader_html(
-        self, gallery_id: str, page: str, images: list[Path], image_path: Path | None
-    ) -> str:
-        image_src = f"/media/{gallery_id}/{quote(image_path.name)}" if image_path else None
-        page_count = len(images)
-        page_number = int(page)
-        next_page = min(page_number + 1, page_count or page_number + 1)
-        next_image = next((path for path in images if path.stem == str(next_page)), None)
-        next_src = f"/media/{gallery_id}/{quote(next_image.name)}" if next_image and next_page != page_number else None
-        return self._reader_shell_html(
-            gallery_id, page_number, page_count, image_src, next_src, preview=False,
-        )
-
-    def _reader_shell_html(
-        self,
-        gallery_id: str,
-        page_number: int,
-        page_count: int,
-        image_src: str | None,
-        next_image_src: str | None,
-        *,
-        preview: bool,
-    ) -> str:
-        title = f"Gallery {gallery_id} - page {page_number}"
-        next_page = min(page_number + 1, page_count or page_number + 1)
-        prev_page = max(page_number - 1, 1)
-        prev_href = f"/g/{gallery_id}/" if page_number <= 1 else f"/g/{gallery_id}/{prev_page}/"
-        jump_disabled = " disabled" if page_count < 1 else ""
-        next_href = (
-            f"/g/{gallery_id}/"
-            if page_count > 0 and page_number >= page_count
-            else f"/g/{gallery_id}/{next_page}/"
-        )
-        image = f'<img id="nh-reader-image" src="{html.escape(image_src)}" alt="{html.escape(title)}">' if image_src else "<p>Page image unavailable.</p>"
-        preload = f'<link rel="preload" as="image" href="{html.escape(next_image_src)}">' if next_image_src else ""
-        preview_label = '<span class="nh-preview-label">Temporary preview</span>' if preview else ""
-        return (
-            "<!doctype html><html><head>"
-            f'<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{html.escape(title)}</title>{preload}'
-            '<link rel="stylesheet" href="/_nh-local/assets/local.css"><script defer src="/_nh-local/assets/local.js"></script>'
-            '</head><body class="nh-reader" data-reader-mode="fit">'
-            f'<nav class="nh-reader-toolbar" aria-label="Reader controls"><a class="nh-reader-back" href="/g/{gallery_id}/">← Gallery</a>'
-            f'<div class="nh-reader-pagination"><a id="nh-reader-prev" href="{prev_href}" aria-label="Previous page">← Prev</a>'
-            f'<span class="nh-reader-progress">{page_number} <span>/ {page_count}</span></span>'
-            f'<form class="nh-reader-jump" action="/g/{gallery_id}/" method="get">'
-            f'<input type="number" name="page" min="1" max="{max(1, page_count)}" step="1" value="{page_number}" '
-            f'inputmode="numeric" aria-label="Jump to page" required{jump_disabled}>'
-            f'<button type="submit"{jump_disabled}>Go</button></form>'
-            f'<a id="nh-reader-next" href="{next_href}" aria-label="Next page">Next →</a></div>'
-            '<label class="nh-reader-size">Size<select id="nh-reader-mode" aria-label="Reading size">'
-            '<option value="fit">Fit page</option><option value="original">Original size</option></select></label>'
-            f'{preview_label}</nav><main class="nh-reader-stage" aria-label="Page image">'
-            f'<a class="nh-reader-image-link" href="{next_href}" aria-label="Next page" title="Click the left half for the previous page; right half for the next page">{image}</a>'
-            '</main></body></html>'
-        )
-
-    def _preview_unavailable_html(self, gallery_id: str, error: str) -> str:
-        return (
-            f"<!doctype html><html><head><meta charset=\"utf-8\">{BRAND_HEAD_HTML}<title>Preview unavailable</title>"
-            '<link rel="stylesheet" href="/_nh-local/assets/local.css"></head><body class="nh-catalog-body">'
-            f"{self._local_menu_html()}{self._catalog_site_header_html()}<main class=\"nh-local-gallery-panel\">"
-            f"<h1>Preview unavailable</h1><p>{html.escape(error)}</p>"
-            f'<p><a href="/g/{gallery_id}/">Back to gallery</a></p></main></body></html>'
-        )
-
 
 def make_handler(
     manager: DownloadManager,
@@ -1924,7 +1420,7 @@ def make_handler(
             body = self.rfile.read(length)
             try:
                 payload = json.loads(body.decode("utf-8"))
-            except json.JSONDecodeError as exc:
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
                 raise ValueError("invalid JSON body") from exc
             if not isinstance(payload, dict):
                 raise ValueError("JSON body must be an object")
@@ -1970,8 +1466,11 @@ def make_library_handler(
     allowed_networks: tuple[ipaddress._BaseNetwork, ...],
     trusted_proxies: tuple[ipaddress._BaseNetwork, ...] = (),
     base_path: str = "",
+    *,
+    frontend_dist: Path = FRONTEND_DIST,
 ) -> type[BaseHTTPRequestHandler]:
     base_path = normalize_base_path(base_path)
+    catalog = CatalogAPI(library)
 
     class NhLibraryRequestHandler(BaseHTTPRequestHandler):
         server_version = "NhLocalLibraryHTTP/1.0"
@@ -2001,11 +1500,35 @@ def make_library_handler(
             if path in {"/logo.png", "/logo.svg", "/favicon.png", "/favicon.ico"}:
                 self._send_file(BRAND_LOGO_PATH, cache_control="public, max-age=3600")
                 return
-            if path == f"{LOCAL_ASSET_PREFIX}/local.css":
-                self._send_file(LOCAL_UI_CSS_PATH)
+            if path.startswith(APP_ASSET_PREFIX):
+                filename = path.removeprefix(APP_ASSET_PREFIX)
+                asset = frontend_dist / "assets" / filename
+                if not re.fullmatch(r"[a-zA-Z0-9_.-]+\.(?:js|css|woff2)", filename) or not asset.is_file():
+                    self._send_text("not found", status=HTTPStatus.NOT_FOUND)
+                    return
+                self._send_file(asset, cache_control="public, max-age=31536000, immutable")
                 return
-            if path == f"{LOCAL_ASSET_PREFIX}/local.js":
-                self._send_file(LOCAL_UI_JS_PATH)
+            if path == f"{LOCAL_API_PREFIX}/catalog" or path.startswith(f"{LOCAL_API_PREFIX}/catalog/"):
+                self._send_catalog(path.removeprefix(f"{LOCAL_API_PREFIX}/catalog"), parse_qs(parsed.query))
+                return
+            app_path = path.rstrip("/")
+            if (
+                app_path in {"", "/downloads", "/downloads/random", "/downloads/search", "/search", "/queue", "/settings"}
+                or app_path.removeprefix("/").removeprefix("downloads/") in DIRECTORIES
+                or GALLERY_PAGE_RE.fullmatch(path)
+                or GALLERY_READER_RE.fullmatch(path)
+                or TAXONOMY.fullmatch(path.removeprefix("/downloads") if path.startswith("/downloads/") else path)
+            ):
+                try:
+                    shell = (frontend_dist / "index.html").read_text(encoding="utf-8")
+                except FileNotFoundError:
+                    self._send_text("Frontend build is missing. Build frontend/dist or start the Vite development server.",
+                                    status=HTTPStatus.SERVICE_UNAVAILABLE)
+                    return
+                shell = shell.replace("__NH_BASE_PATH__", html.escape(base_path, quote=True))
+                shell = shell.replace('"./assets/', f'"{base_path}{APP_ASSET_PREFIX}')
+                self._send_bytes(shell.encode("utf-8"), "text/html; charset=utf-8",
+                                 extra_headers={"Cache-Control": "no-cache"})
                 return
             if path == f"{LOCAL_API_PREFIX}/queue":
                 self._send_json(library.manager.queue_snapshot())
@@ -2032,57 +1555,6 @@ def make_library_handler(
                     self._send_text(str(exc), status=HTTPStatus.FORBIDDEN)
                 except Exception as exc:  # noqa: BLE001 - surface read-only proxy failures.
                     self._send_text(f"upstream API fetch failed: {exc}", status=HTTPStatus.BAD_GATEWAY)
-                return
-
-            if path.rstrip("/") == "/downloads":
-                try:
-                    page = max(1, int(parse_qs(parsed.query).get("page", ["1"])[0]))
-                except ValueError:
-                    page = 1
-                self._send_html(library.downloaded_galleries_html(page, parse_qs(parsed.query).get("sort", ["downloaded"])[0]), extra_headers={"Cache-Control": "no-cache"})
-                return
-            if path.rstrip("/") == "/downloads/random":
-                self._send_html(library.random_downloaded_html(), extra_headers={"Cache-Control": "no-store"})
-                return
-            if path.rstrip("/") == "/downloads/search":
-                params = parse_qs(parsed.query)
-                try:
-                    page = max(1, int(params.get("page", ["1"])[0]))
-                except ValueError:
-                    page = 1
-                self._send_html(
-                    library.local_search_html(params.get("q", [""])[0], page, params.get("sort", ["relevance"])[0]),
-                    extra_headers={"Cache-Control": "no-cache"},
-                )
-                return
-
-            directory = path.removeprefix("/downloads/").rstrip("/")
-            if path.startswith("/downloads/") and directory in TAXONOMY_DIRECTORIES:
-                params = parse_qs(parsed.query)
-                try:
-                    page = max(1, int(params.get("page", ["1"])[0]))
-                except ValueError:
-                    page = 1
-                self._send_html(
-                    library.taxonomy_directory_html(directory, params.get("q", [""])[0], page, params.get("sort", ["count"])[0]),
-                    extra_headers={"Cache-Control": "no-cache"},
-                )
-                return
-
-            local_taxonomy_match = LOCAL_TAXONOMY_RE.fullmatch(path)
-            if local_taxonomy_match:
-                try:
-                    page = max(1, int(parse_qs(parsed.query).get("page", ["1"])[0]))
-                except ValueError:
-                    page = 1
-                rendered = library.local_taxonomy_html(
-                    local_taxonomy_match.group(1), unquote(local_taxonomy_match.group(2)), page,
-                    parse_qs(parsed.query).get("sort", ["id"])[0],
-                )
-                if rendered is None:
-                    self._send_text("not found", status=HTTPStatus.NOT_FOUND)
-                else:
-                    self._send_html(rendered, extra_headers={"Cache-Control": "no-cache"})
                 return
 
             catalog_thumbnail_match = CATALOG_THUMB_RE.fullmatch(path)
@@ -2132,18 +1604,7 @@ def make_library_handler(
                 self._send_file(thumbnail_path, cache_control="private, max-age=86400")
                 return
 
-            gallery_match = GALLERY_PAGE_RE.fullmatch(path)
-            if gallery_match:
-                self._send_html(library.gallery_html(gallery_match.group(1)), extra_headers={"Cache-Control": "no-cache"})
-                return
-
-            reader_match = GALLERY_READER_RE.fullmatch(path)
-            if reader_match:
-                gallery_id, page = reader_match.groups()
-                self._send_html(library.reader_html(gallery_id, page))
-                return
-
-            if path.startswith("/api/") or path.startswith("/media/"):
+            if path.startswith(("/api/", "/_nh-local/", "/media/", "/catalog-thumbnail/", "/preview-media/", "/preview-thumbnail/")):
                 self._send_text("not found", status=HTTPStatus.NOT_FOUND)
                 return
 
@@ -2168,13 +1629,31 @@ def make_library_handler(
                 f"{LOCAL_API_PREFIX}/download",
                 f"{LOCAL_API_PREFIX}/galleries/status",
                 f"{LOCAL_API_PREFIX}/taxonomies/counts",
+                f"{LOCAL_API_PREFIX}/batch/download",
+                f"{LOCAL_API_PREFIX}/batch/delete",
             }:
                 self._send_json({"error": "not found"}, status=HTTPStatus.NOT_FOUND)
+                return
+            if path.startswith(f"{LOCAL_API_PREFIX}/batch/") and (
+                self.headers.get("Sec-Fetch-Site") in {"cross-site", "same-site"}
+                or self.headers.get_content_type() != "application/json"
+                or (self.headers.get("Origin") and urlparse(self.headers["Origin"]).netloc != self.headers.get("Host"))
+            ):
+                self._send_json({"error": "same-origin JSON required"}, status=HTTPStatus.FORBIDDEN)
                 return
             try:
                 payload = self._read_json()
             except ValueError as exc:
                 self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                return
+            if path.startswith(f"{LOCAL_API_PREFIX}/batch/"):
+                ids = payload.get("ids")
+                if not isinstance(ids, list) or len(ids) > 100 or not all(
+                    is_valid_gallery_id(item) and len(item) <= 18 for item in ids
+                ):
+                    self._send_json({"error": "ids must be a list of at most 100 gallery IDs"}, status=HTTPStatus.BAD_REQUEST)
+                    return
+                self._send_json(library.manager.batch(path.rsplit("/", 1)[-1], ids))
                 return
             if path.endswith("/galleries/status"):
                 gallery_ids = payload.get("ids")
@@ -2231,6 +1710,29 @@ def make_library_handler(
             result = library.manager.delete_gallery(gallery_id)
             self._send_json(result, status=HTTPStatus.CONFLICT if result.get("blocked") else HTTPStatus.OK)
 
+        def _send_catalog(self, path: str, params: dict[str, list[str]]) -> None:
+            try:
+                match = re.fullmatch(r"/g/([0-9]{1,18})(?:/([0-9]{1,18}|related))?", path)
+                if not path:
+                    result = catalog.catalog(params)
+                elif match and match[2] == "related":
+                    result = catalog.related(match[1])
+                elif match and match[2]:
+                    result = catalog.reader(match[1], match[2])
+                elif match:
+                    result = catalog.detail(match[1])
+                else:
+                    self._send_json({"error": "not found"}, status=HTTPStatus.NOT_FOUND)
+                    return
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                return
+            except Exception as exc:
+                print(f"catalog request failed: {exc}")
+                self._send_json({"error": "Catalog data is unavailable. Try again."}, status=HTTPStatus.BAD_GATEWAY)
+                return
+            self._send_json(result)
+
         def _is_allowed(self) -> bool:
             return is_ip_allowed(self._client_ip(), allowed_networks)
 
@@ -2249,23 +1751,16 @@ def make_library_handler(
                 self.client_address[0], self.headers.get("X-Forwarded-For"), trusted_proxies
             )
 
-        def _send_html(
-            self,
-            payload: str,
-            status: HTTPStatus = HTTPStatus.OK,
-            *,
-            extra_headers: dict[str, str] | None = None,
-        ) -> None:
-            payload = prefix_html_paths(payload, base_path)
-            self._send_bytes(payload.encode("utf-8"), "text/html; charset=utf-8", status=status, extra_headers=extra_headers)
-
         def _send_text(self, payload: str, status: HTTPStatus = HTTPStatus.OK) -> None:
             self._send_bytes(payload.encode("utf-8"), "text/plain; charset=utf-8", status=status)
 
         def _send_file(self, path: Path, *, cache_control: str | None = None) -> None:
             content_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
-            with path.open("rb") as source:
-                data = source.read()
+            try:
+                data = path.read_bytes()
+            except FileNotFoundError:
+                self._send_text("not found", status=HTTPStatus.NOT_FOUND)
+                return
             headers = {"Cache-Control": cache_control} if cache_control else None
             self._send_bytes(data, content_type, extra_headers=headers)
 
@@ -2294,14 +1789,16 @@ def make_library_handler(
                 raise ValueError("request body is too large")
             try:
                 payload = json.loads(self.rfile.read(length).decode("utf-8"))
-            except json.JSONDecodeError as exc:
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
                 raise ValueError("invalid JSON body") from exc
             if not isinstance(payload, dict):
                 raise ValueError("JSON body must be an object")
             return payload
 
         def _send_json(self, payload: dict[str, object], status: HTTPStatus = HTTPStatus.OK) -> None:
-            self._send_bytes(json.dumps(payload, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8", status=status)
+            self._send_bytes(json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                             "application/json; charset=utf-8", status=status,
+                             extra_headers={"Cache-Control": "no-store"})
 
         def _send_bytes(
             self,

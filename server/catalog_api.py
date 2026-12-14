@@ -1,0 +1,344 @@
+"""Structured catalog data for the browser. Upstream markup is parsed as data."""
+
+from __future__ import annotations
+
+from html.parser import HTMLParser
+import json
+from pathlib import Path
+import re
+from typing import TYPE_CHECKING
+from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
+
+try:
+    from server.library_db import GALLERY_TYPES
+except ModuleNotFoundError:
+    from library_db import GALLERY_TYPES
+
+if TYPE_CHECKING:
+    from server.nh_server import LocalLibrary
+
+DIRECTORIES = {
+    "tags": "tag", "artists": "artist", "characters": "character", "parodies": "parody",
+    "groups": "group", "languages": "language", "categories": "category",
+}
+PAGE_SIZE = 50
+GALLERY = re.compile(r"/g/([0-9]+)/?")
+TAXONOMY = re.compile(r"/(" + "|".join(DIRECTORIES.values()) + r")/([^/]+)/?")
+LANGUAGES = {"lang-cn": "chinese", "lang-en": "english", "lang-ja": "japanese"}
+FLAG = re.compile(r"^[🇨🇳🇹🇼🇬🇧🇯🇵\s]+")
+
+
+def page_number(value: str) -> int:
+    try:
+        return min(1_000_000_000, max(1, int(value)))
+    except ValueError:
+        return 1
+
+
+def upstream_path(value: str) -> str:
+    try:
+        url = urlsplit(value)
+    except ValueError:
+        return ""
+    if url.hostname not in {None, "nhentai.net", "www.nhentai.net"} or url.scheme not in {"", "https", "http"}:
+        return ""
+    return url.path if url.path.startswith("/") and not url.path.startswith("//") else ""
+
+
+def cover_url(value: object) -> str:
+    if not isinstance(value, str):
+        return ""
+    value = "https:" + value if value.startswith("//") else value
+    try:
+        url = urlsplit(value)
+    except ValueError:
+        return ""
+    if url.scheme == "https" and url.hostname and url.hostname.endswith(".nhentai.net"):
+        return value
+    if not url.netloc and not url.scheme and url.path.startswith("/") and not url.path.startswith("//"):
+        if Path(url.path).suffix.lower() in {".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif"}:
+            return value
+    return ""
+
+
+def parse_count(value: str) -> int | None:
+    match = re.search(r"([0-9][0-9,.]*)\s*([KkMmBb])?", value)
+    if not match:
+        return None
+    numeral, suffix = match.groups()
+    try:
+        return int(float(numeral.replace(",", "")) * {None: 1, "k": 1000, "m": 1_000_000, "b": 1_000_000_000}[suffix.lower() if suffix else None])
+    except (ValueError, OverflowError):
+        return None
+
+
+class UpstreamListing(HTMLParser):
+    """Read gallery covers, taxonomy links, and pagination from server-rendered upstream pages."""
+
+    def __init__(self, source: str, path: str):
+        super().__init__()
+        self.path = path.rstrip("/") or "/"
+        self.cards: dict[tuple[str, str], dict] = {}
+        self.taxonomies: dict[tuple[str, str], dict] = {}
+        self.pages = 1
+        self.anchor: dict | None = None
+        self.context = set()
+        self.popular = False
+        self.in_heading = False
+        self.feed(source)
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        classes = set((attrs.get("class") or "").split())
+        if tag == "div" and "gallery" in classes:
+            self.context = classes
+        if tag in {"h1", "h2", "h3"}:
+            self.in_heading = True
+        if tag == "a":
+            href = attrs.get("href") or ""
+            path = upstream_path(href)
+            if path.rstrip("/") == self.path.rstrip("/"):
+                params = parse_qs(urlsplit(href).query)
+                self.pages = max(self.pages, page_number(params.get("page", ["1"])[0]))
+            gallery = GALLERY.fullmatch(path)
+            taxonomy = TAXONOMY.fullmatch(path)
+            gallery_id = gallery[1] if gallery and ("cover" in classes or "gallery" in self.context) else ""
+            self.anchor = {
+                "id": gallery_id, "taxonomy": taxonomy.groups() if taxonomy else None,
+                "thumb": "", "alt": "", "text": [], "count": None, "in_count": False,
+            }
+        if self.anchor is not None:
+            if tag == "img":
+                self.anchor["thumb"] = cover_url(attrs.get("data-src") or attrs.get("src"))
+                self.anchor["alt"] = attrs.get("alt") or ""
+            if "count" in classes or tag == "small":
+                self.anchor["in_count"] = True
+                self.anchor["count"] = parse_count(attrs.get("title") or "")
+
+    def handle_endtag(self, tag):
+        if tag in {"h1", "h2", "h3"}:
+            self.in_heading = False
+        if tag in {"span", "small"} and self.anchor is not None:
+            self.anchor["in_count"] = False
+        if tag != "a" or self.anchor is None:
+            return
+        item, self.anchor = self.anchor, None
+        title = " ".join(" ".join(item["text"]).split())
+        gallery_id = item["id"]
+        if gallery_id:
+            section = "popular" if self.popular and self.path == "/" else ""
+            self.cards.setdefault((section, gallery_id), {
+                "id": gallery_id, "title": FLAG.sub("", title or item["alt"]) or f"Gallery {gallery_id}",
+                "thumbnail": item["thumb"], "languages": [
+                    value for key, value in LANGUAGES.items() if key in self.context
+                ],
+                "section": section,
+            })
+            self.context = set()
+        if item["taxonomy"] and title:
+            kind, slug = item["taxonomy"]
+            slug = unquote(slug)
+            self.taxonomies.setdefault((kind, slug), {
+                "type": kind, "slug": slug, "name": title, "count": item["count"],
+            })
+
+    def handle_data(self, data):
+        if self.in_heading:
+            heading = data.strip().casefold()
+            if "popular" in heading:
+                self.popular = True
+            elif any(word in heading for word in ("all galleries", "newest", "latest", "new uploads")):
+                self.popular = False
+        if self.anchor is not None:
+            if self.anchor["in_count"]:
+                if self.anchor["count"] is None:
+                    self.anchor["count"] = parse_count(data)
+            elif data.strip():
+                self.anchor["text"].append(data)
+
+
+def total_pages(total: int, size: int = PAGE_SIZE) -> int:
+    return max(1, (total + size - 1) // size)
+
+
+def selected_sort(sort: str, allowed: set[str], default: str) -> str:
+    return sort if sort in allowed else default
+
+
+class CatalogAPI:
+    def __init__(self, library: LocalLibrary):
+        self.library = library
+        self.manager = library.manager
+        self.db = library.database
+
+    def catalog(self, params: dict[str, list[str]]) -> dict:
+        path = params.get("path", ["/"])[0].rstrip("/") or "/"
+        query = params.get("q", [""])[0].strip()
+        sort = params.get("sort", [""])[0]
+        page = page_number(params.get("page", ["1"])[0])
+        if len(query) > 300 or len(path) > 500 or any(marker in path for marker in "?#\\"):
+            raise ValueError("Invalid catalog path or query")
+        local = path == "/downloads" or path.startswith("/downloads/")
+        route = (path.removeprefix("/downloads") or "/") if local else path
+        kind = DIRECTORIES.get(route.removeprefix("/"))
+        taxonomy = TAXONOMY.fullmatch(route)
+        if not (route in {"/", "/search"} or kind or taxonomy or local and route == "/random"):
+            raise ValueError("Unknown catalog route")
+        if not local:
+            return self.remote_catalog(route, query, sort, page, kind)
+        self.library._index_for_synchronous_use()
+        if kind:
+            sort = selected_sort(sort, {"name", "count"}, "count")
+            entries, total = self.db.taxonomy_directory(kind, query=query, sort=sort, page=page)
+            pages = total_pages(total, 100)
+            return {"entries": entries, "items": [], "page": min(page, pages), "pages": pages, "total": total}
+
+        def read(number):
+            if route == "/search":
+                return self.db.search(query, page=number, per_page=PAGE_SIZE,
+                                      sort=selected_sort(sort, {"relevance", "downloaded", "id"}, "relevance"))
+            if taxonomy:
+                _name, records, total = self.db.taxonomy(
+                    taxonomy[1], unquote(taxonomy[2]), page=number, per_page=PAGE_SIZE,
+                    sort=selected_sort(sort, {"downloaded", "id"}, "id"),
+                )
+                return records, total
+            return self.db.downloaded(page=number, per_page=PAGE_SIZE,
+                                      sort=selected_sort(sort, {"downloaded", "id"}, "downloaded"))
+
+        if route == "/random":
+            records = self.library.random_records()
+            total = len(records)
+        else:
+            records, total = read(page)
+        pages = total_pages(total)
+        if page > pages and route != "/random":
+            records, total = read(pages)
+        languages = self.db.languages([record["id"] for record in records])
+        cards = [{
+            "id": record["id"], "title": record["title"], "secondaryTitle": record["secondary_title"],
+            "thumbnail": cover_url(record.get("cover_url")), "languages": languages.get(record["id"], []),
+        } for record in records]
+        return {"items": self.with_status(cards), "entries": [], "page": min(page, pages), "pages": pages, "total": total}
+
+    def remote_catalog(self, route: str, query: str, sort: str, page: int, kind: str | None) -> dict:
+        params = {}
+        if page > 1:
+            params["page"] = page
+        if query:
+            params["q"] = query
+        if sort and sort != "recent":
+            params["sort"] = sort
+        request = route + ("/" if route != "/" else "")
+        if params:
+            request += "?" + urlencode(params)
+        source, stale = self.library.catalog_source(request)
+        listing = UpstreamListing(source, route)
+        entries = [item for (item_kind, _), item in listing.taxonomies.items() if item_kind == kind] if kind else []
+        if kind:
+            if query:
+                entries = [entry for entry in entries if query.casefold() in entry["name"].casefold() or query.casefold() in entry["slug"].casefold()]
+            if sort == "name":
+                entries.sort(key=lambda entry: entry["name"].casefold())
+            elif sort == "count":
+                entries.sort(key=lambda entry: -(entry["count"] or 0))
+        if re.search(r"no (?:results|galleries|tags)|0 results", source, re.I) is None:
+            if not listing.cards and not listing.taxonomies and not re.search(r'pagination|index-container|gallery-container', source, re.I):
+                raise RuntimeError("Upstream listing could not be read")
+        return {"items": self.with_status(list(listing.cards.values())), "entries": entries,
+                "page": page, "pages": max(page, listing.pages), "total": None, "stale": stale}
+
+    def with_status(self, cards: list[dict]) -> list[dict]:
+        status = self.manager.galleries_status(dict.fromkeys(card["id"] for card in cards))
+        return [{**card, "state": status[card["id"]]} for card in cards]
+
+    def detail(self, gallery_id: str) -> dict:
+        status = self.manager.gallery_status(gallery_id)
+        images = self.library._gallery_images(gallery_id) if status["downloaded"] else []
+        if status["downloaded"]:
+            record = self.db.gallery(gallery_id)
+            if record is None:
+                self.db.index_archive(self.manager.archive_path(gallery_id))
+                record = self.db.gallery(gallery_id)
+            record = record or {}
+            title = record.get("title") or f"Gallery {gallery_id}"
+            subtitle = record.get("secondary_title")
+            tags = [{**tag, "count": tag.get("upstream_count"), "localCount": tag.get("local_count")}
+                    for tag in record.get("tags", [])]
+            preview = self.library._detail_preview_metadata(gallery_id, fetch_remote=False)
+            available_thumbnails = {str(page.get("number") or index) for index, page in enumerate(preview.get("pages", []), 1)
+                                    if isinstance(page, dict)}
+            pages = [{
+                "number": image.stem,
+                "image": f"/media/{gallery_id}/{quote(image.name, safe='')}",
+                "thumbnail": f"/preview-thumbnail/{gallery_id}/{image.stem}" if image.stem in available_thumbnails else "",
+            } for image in images]
+            return {"id": gallery_id, "title": title, "secondaryTitle": subtitle, "tags": tags,
+                    "pages": pages, "thumbnail": pages[0]["image"] if pages else "",
+                    "pending": record.get("metadata_status") == "pending", "state": status}
+
+        metadata = self.library._preview_metadata(gallery_id)
+        titles = metadata.get("title")
+        titles = titles if isinstance(titles, dict) else {}
+        title = titles.get("english") or titles.get("pretty") or titles.get("japanese") or f"Gallery {gallery_id}"
+        tags = {}
+        for tag in metadata.get("tags") or []:
+            if not isinstance(tag, dict) or tag.get("type") not in GALLERY_TYPES:
+                continue
+            slug = tag.get("slug") or unquote(str(tag.get("url", "")).rstrip("/").rsplit("/", 1)[-1])
+            if slug:
+                tags.setdefault((tag["type"], slug), {
+                    "type": tag["type"], "slug": slug, "name": tag.get("name") or slug,
+                    "count": parse_count(str(tag.get("count", ""))),
+                })
+        counts = self.db.taxonomy_counts(list(tags))
+        for tag in tags.values():
+            tag["localCount"] = counts.get(f'{tag["type"]}/{tag["slug"]}', 0)
+        pages = [{
+            "number": str(index), "image": f"/preview-media/{gallery_id}/{index}",
+            "thumbnail": f"/preview-thumbnail/{gallery_id}/{index}",
+        } for index in range(1, len(metadata["pages"]) + 1)]
+        thumbnail = cover_url(metadata.get("cover_url"))
+        return {"id": gallery_id, "title": title, "secondaryTitle": titles.get("japanese"), "tags": list(tags.values()),
+                "pages": pages, "thumbnail": thumbnail or (pages[0]["thumbnail"] if pages else ""), "state": status}
+
+    def related(self, gallery_id: str) -> dict:
+        response = self.library.public_api_response(f"/api/v2/galleries/{gallery_id}/related")
+        if response.status == 404:
+            return {"items": []}
+        if not 200 <= response.status < 300:
+            raise RuntimeError(f"upstream related galleries returned HTTP {response.status}")
+        payload = json.loads(response.data)
+        if isinstance(payload, dict):
+            payload = next((payload[key] for key in ("result", "results", "galleries", "data")
+                            if isinstance(payload.get(key), list)), [])
+        cards = {}
+        for item in payload[:25] if isinstance(payload, list) else []:
+            if not isinstance(item, dict) or not re.fullmatch(r"[0-9]+", str(item.get("id", ""))):
+                continue
+            related_id = str(item["id"])
+            titles = item.get("title")
+            title = (titles.get("english") or titles.get("pretty")) if isinstance(titles, dict) else titles
+            languages = [str(tag["name"]).lower() for tag in item.get("tags") or []
+                         if isinstance(tag, dict) and tag.get("type") == "language" and tag.get("name")]
+            thumbnail = cover_url(item.get("thumbnail_url") or item.get("cover_url"))
+            if not thumbnail and str(item.get("media_id", "")).isdigit():
+                thumbnail = f"https://t.nhentai.net/galleries/{item['media_id']}/thumb.jpg"
+            cards.setdefault(related_id, {"id": related_id, "title": title or f"Gallery {related_id}",
+                                          "thumbnail": thumbnail, "languages": languages})
+        return {"items": self.with_status(list(cards.values()))}
+
+    def reader(self, gallery_id: str, page: str) -> dict:
+        local = self.manager.archive_path(gallery_id).exists()
+        if local:
+            images = self.library._gallery_images(gallery_id)
+            pages = [image.stem for image in images]
+            sources = [f"/media/{gallery_id}/{quote(image.name, safe='')}" for image in images]
+        else:
+            metadata = self.library._preview_metadata(gallery_id)
+            pages = [str(index) for index in range(1, len(metadata["pages"]) + 1)]
+            sources = [f"/preview-media/{gallery_id}/{number}" for number in pages]
+        index = pages.index(page) if page in pages else -1
+        return {"id": gallery_id, "page": page, "pages": pages, "preview": not local,
+                "image": sources[index] if index >= 0 else "",
+                "nextImage": sources[index + 1] if 0 <= index < len(pages) - 1 else ""}

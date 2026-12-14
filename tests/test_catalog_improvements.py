@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 import threading
@@ -8,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from server.library_db import LibraryDatabase, GALLERY_TYPES
-from server.nh_server import DownloadManager, LocalLibrary, make_library_handler, parse_networks, prefix_html_paths
+from server.nh_server import DownloadManager, LocalLibrary, make_library_handler, parse_networks
 from server.search import close_spelling, load_aliases, query_concepts, query_terms, spelling_limit
 from test_library_db import write_gallery
 
@@ -155,28 +156,24 @@ class CatalogRouteTests(unittest.TestCase):
                     response, _ = get(old)
                     self.assertEqual(response.status, 302)
                     self.assertEqual(response.getheader("Location"), "/nh" + target)
-                for route in ("/downloads/", "/downloads/search/?q=Shared", "/downloads/artist/unknown/"):
-                    response, body = get(route)
-                    self.assertEqual(response.status, 200)
-                    self.assertIn('class="nh-catalog-sort"', body)
-                _, body = get("/downloads/search/?q=Shared")
-                self.assertIn('sort=relevance" aria-current="true">Relevance</a>', body)
-                _, body = get("/downloads/search/?q=Shared&sort=downloaded&page=99")
-                self.assertLess(body.index('href="/nh/g/9/"'), body.index('href="/nh/g/100/"'))
-                self.assertIn('name="sort" value="downloaded"', body)
-                self.assertIn('name="q" value="Shared"', body)
-                _, body = get("/downloads/?sort=id")
-                self.assertLess(body.index('href="/nh/g/100/"'), body.index('href="/nh/g/9/"'))
-                _, body = get("/downloads/random/")
-                self.assertNotIn('class="nh-catalog-sort"', body)
+                api = "/_nh-local/api/catalog"
+                response, body = get(api + "?path=/downloads/artist/unknown/")
+                self.assertEqual(response.status, 200)
+                self.assertEqual(json.loads(body)["items"], [])
+                _, body = get(api + "?path=/downloads/search/&q=Shared&sort=downloaded&page=99")
+                self.assertEqual([item["id"] for item in json.loads(body)["items"]], ["9", "100"])
+                self.assertEqual(json.loads(body)["page"], 1)
+                _, body = get(api + "?path=/downloads/&sort=id")
+                self.assertEqual([item["id"] for item in json.loads(body)["items"]], ["100", "9"])
+                _, body = get(api + "?path=/downloads/random/")
+                self.assertEqual(len(json.loads(body)["items"]), 2)
                 with patch.object(library, "_detail_preview_metadata", return_value={}):
-                    _, body = get("/g/9/")
-                    self.assertIn('data-nh-downloaded-gallery="true"', body)
+                    _, body = get(api + "/g/9")
+                    self.assertTrue(json.loads(body)["state"]["downloaded"])
                 with patch.object(library, "_preview_metadata", return_value={"pages": [{"number": 1}]}):
-                    body = prefix_html_paths(library.reader_html("999", "1"), "/nh")
-                    self.assertIn('id="nh-reader-next" href="/nh/g/999/"', body)
-                    self.assertIn('aria-label="Next page"', body)
-                    self.assertNotIn('rel="preload"', body)
+                    _, body = get(api + "/g/999/1")
+                    self.assertEqual(json.loads(body)["nextImage"], "")
+                    self.assertTrue(json.loads(body)["preview"])
             finally:
                 httpd.shutdown()
                 httpd.server_close()

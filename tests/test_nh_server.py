@@ -10,11 +10,11 @@ from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
+from server.catalog_api import CatalogAPI
 from server.nh_server import (
     CacheSettings,
     DownloadManager,
     DEFAULT_ALLOWED_NETWORKS,
-    LOCAL_UI_CSS_PATH,
     LocalRedirect,
     LocalLibrary,
     UpstreamResponse,
@@ -442,8 +442,8 @@ class LocalLibraryTests(unittest.TestCase):
             self.assertIn('href="/g/123456/"', rewritten)
             self.assertIn('href="/artist/example/"', rewritten)
             self.assertIn('src="https://t1.nhentai.net/galleries/999/cover.jpg"', rewritten)
-            self.assertIn("data-nh-local-navigation", rewritten)
-            self.assertIn("/_nh-local/assets/local.js", rewritten)
+            self.assertIn('href="/downloads/"', rewritten)
+            self.assertNotIn("/_nh-local/assets/local.js", rewritten)
 
     def test_rewrite_makes_svelte_assets_root_relative(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -547,7 +547,6 @@ class LocalLibraryTests(unittest.TestCase):
             self.assertNotIn("tsyndicate", rendered)
             self.assertNotIn("<iframe", rendered)
             self.assertNotIn('href="/login/"', rendered)
-            self.assertIn('a[href*="/login"]', LOCAL_UI_CSS_PATH.read_text())
 
     def test_fresh_html_cache_avoids_second_upstream_fetch(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -637,19 +636,22 @@ class LocalLibraryTests(unittest.TestCase):
             self.assertFalse(expired.exists())
             self.assertTrue(current.exists())
 
-    def test_gallery_html_fetches_and_caches_metadata_on_demand(self):
+    def test_gallery_api_reuses_old_cached_html_metadata(self):
         with tempfile.TemporaryDirectory() as tmp:
             manager = DownloadManager(storage_dir=Path(tmp), autostart=False)
-            metadata = {"id": 123456, "title": {"pretty": "Cached Title"}}
+            metadata = {"id": 123456, "title": {"pretty": "Cached Title"},
+                        "media_id": "999", "images": {"pages": [{"t": "j"}]}}
             source = f"<script>window._gallery = JSON.parse({json.dumps(json.dumps(metadata))});</script>"
-            library = StubLibrary(manager, {"/g/123456/": source})
+            library = StubLibrary(manager, {})
+            cache = manager.local_html_dir("123456") / "cover_page.html"
+            library.cache.write_html(cache, source)
+            catalog = CatalogAPI(library)
 
-            rendered = library.gallery_html("123456")
-
-            self.assertIn("window._gallery", rendered)
-            cached = json.loads(manager.local_metadata_path("123456").read_text(encoding="utf-8"))
-            self.assertEqual(cached["title"]["pretty"], "Cached Title")
-            self.assertTrue((manager.local_html_dir("123456") / "cover_page.html").exists())
+            rendered = catalog.detail("123456")
+            self.assertEqual(rendered["title"], "Cached Title")
+            self.assertEqual(rendered["pages"][0]["image"], "/preview-media/123456/1")
+            self.assertEqual(library._preview_metadata("123456")["pages"][0]["path"], "galleries/999/1.jpg")
+            self.assertEqual(library.fetches, ["/api/v2/galleries/123456"])
 
     def test_reader_uses_local_cbz_image_when_available(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -660,11 +662,13 @@ class LocalLibraryTests(unittest.TestCase):
                 zf.writestr("2.jpg", b"next")
             library = StubLibrary(manager, {"/g/123456/1/": "remote reader must not be fetched"})
 
-            rendered = library.reader_html("123456", "1")
+            rendered = CatalogAPI(library).reader("123456", "1")
             media_path = library.media_path("123456", "1.jpg")
 
-            self.assertIn("/media/123456/1.jpg", rendered)
-            self.assertIn('rel="preload" as="image" href="/media/123456/2.jpg"', rendered)
+            self.assertEqual(rendered["image"], "/media/123456/1.jpg")
+            self.assertEqual(rendered["nextImage"], "/media/123456/2.jpg")
+            self.assertEqual(rendered["pages"], ["1", "2"])
+            self.assertFalse(rendered["preview"])
             self.assertEqual(library.fetches, [])
             self.assertIsNotNone(media_path)
             self.assertEqual(media_path.read_bytes(), b"image")
@@ -679,34 +683,19 @@ class LocalLibraryTests(unittest.TestCase):
                 zf.writestr("2.jpg", b"last")
             library = StubLibrary(manager, {})
 
-            rendered = library.reader_html("123456", "2")
+            rendered = CatalogAPI(library).reader("123456", "2")
 
-            self.assertEqual(rendered.count('href="/g/123456/"'), 3)
-            self.assertIn('id="nh-reader-next" href="/g/123456/"', rendered)
-            self.assertIn('src="/_nh-local/assets/local.js"', rendered)
+            self.assertEqual(rendered["image"], "/media/123456/2.jpg")
+            self.assertEqual(rendered["nextImage"], "")
 
     def test_reader_without_cbz_never_fetches_per_page_html(self):
         with tempfile.TemporaryDirectory() as tmp:
             manager = DownloadManager(storage_dir=Path(tmp), autostart=False)
             library = StubLibrary(manager, {"/g/123456/1/": "remote"})
 
-            rendered = library.reader_html("123456", "1")
-
-            self.assertIn("Preview unavailable", rendered)
+            with self.assertRaises((OSError, RuntimeError, ValueError)):
+                CatalogAPI(library).reader("123456", "1")
             self.assertEqual(library.fetches, ["/api/v2/galleries/123456"])
-
-    def test_reader_first_page_returns_to_gallery_and_jump_has_valid_bounds(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            library = StubLibrary(DownloadManager(storage_dir=Path(tmp), autostart=False), {})
-            for preview in (False, True):
-                rendered = prefix_html_paths(library._reader_shell_html(
-                    "123456", 1, 8, "/media/123456/1.jpg", None, preview=preview,
-                ), "/nh")
-                self.assertIn('id="nh-reader-prev" href="/nh/g/123456/"', rendered)
-                self.assertIn('class="nh-reader-jump" action="/nh/g/123456/"', rendered)
-                self.assertIn('min="1" max="8" step="1" value="1"', rendered)
-                self.assertLess(rendered.index('nh-reader-progress'), rendered.index('nh-reader-jump'))
-                self.assertLess(rendered.index('nh-reader-jump'), rendered.index('id="nh-reader-next"'))
 
     def test_undownloaded_reader_uses_cached_metadata_and_preview_image(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -722,33 +711,30 @@ class LocalLibraryTests(unittest.TestCase):
             response = UpstreamResponse(json.dumps(metadata).encode(), "application/json", "utf-8", 200, "/api/v2/galleries/123456")
             library = PreviewStubLibrary(manager, {"/api/v2/galleries/123456": response})
 
-            rendered = library.reader_html("123456", "1")
+            rendered = CatalogAPI(library).reader("123456", "1")
             first = library.preview_media_path("123456", "1")
             second = library.preview_media_path("123456", "1")
 
-            self.assertIn("Temporary preview", rendered)
-            self.assertIn("/preview-media/123456/1", rendered)
-            self.assertIn('rel="preload" as="image" href="/preview-media/123456/2"', rendered)
+            self.assertTrue(rendered["preview"])
+            self.assertEqual(rendered["image"], "/preview-media/123456/1")
+            self.assertEqual(rendered["nextImage"], "/preview-media/123456/2")
             self.assertEqual(first.read_bytes(), b"image-1")
             self.assertEqual(second, first)
             self.assertEqual(library.fetches, ["/api/v2/galleries/123456"])
             self.assertEqual(library.preview_fetches, [("galleries/999/1.webp", 1)])
             self.assertFalse((storage / "123456.cbz").exists())
 
-    def test_reader_keyboard_navigation_uses_base_prefixed_anchor_urls(self):
+    def test_reader_preserves_sparse_archive_page_numbers(self):
         with tempfile.TemporaryDirectory() as tmp:
-            manager = DownloadManager(storage_dir=Path(tmp), autostart=False)
-            library = StubLibrary(manager, {})
-
-            rendered = prefix_html_paths(
-                library._reader_shell_html("123456", 2, 3, "/media/123456/2.jpg", None, preview=False),
-                "/nh",
-            )
-
-            self.assertIn('id="nh-reader-prev" href="/nh/g/123456/1/"', rendered)
-            self.assertIn('id="nh-reader-next" href="/nh/g/123456/3/"', rendered)
-            self.assertIn('src="/nh/_nh-local/assets/local.js"', rendered)
-            self.assertIn('id="nh-reader-mode"', rendered)
+            storage = Path(tmp)
+            with zipfile.ZipFile(storage / "123456.cbz", "w") as zf:
+                zf.writestr("01.jpg", b"first")
+                zf.writestr("10.jpg", b"last")
+            catalog = CatalogAPI(StubLibrary(DownloadManager(storage_dir=storage, autostart=False), {}))
+            reader = catalog.reader("123456", "01")
+            self.assertEqual(reader["pages"], ["01", "10"])
+            self.assertEqual(reader["nextImage"], "/media/123456/10.jpg")
+            self.assertEqual(catalog.reader("123456", "5")["image"], "")
 
     def test_download_catalog_is_newest_first_and_paginated(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -770,20 +756,17 @@ class LocalLibraryTests(unittest.TestCase):
                 os.utime(archive, (gallery_id, gallery_id))
             library = StubLibrary(manager, {})
 
-            first = library.downloaded_galleries_html(1)
-            second = library.downloaded_galleries_html(2)
-
-            self.assertEqual(first.count('class="gallery"'), 50)
-            self.assertIn("Title 100052", first)
-            self.assertIn("nh-catalog-site-header", first)
-            self.assertIn('data-nh-fallback-src="/catalog-thumbnail/100052"', first)
-            self.assertIn('this.src=this.dataset.nhFallbackSrc', first)
-            self.assertNotIn("Title 100001", first)
-            self.assertIn('class="nh-page-jump"', first)
-            self.assertIn('name="page" min="1" max="2" value="1"', first)
-            self.assertEqual(second.count('class="gallery"'), 2)
-            self.assertIn("Title 100001", second)
-            self.assertIn("Page 2 / 2", second)
+            catalog = CatalogAPI(library)
+            first = catalog.catalog({"path": ["/downloads"], "page": ["1"]})
+            second = catalog.catalog({"path": ["/downloads"], "page": ["2"]})
+            self.assertEqual(len(first["items"]), 50)
+            self.assertEqual(first["items"][0]["title"], "Title 100052")
+            self.assertEqual(first["items"][0]["thumbnail"], "https://t1.nhentai.net/galleries/999/cover.jpg")
+            self.assertEqual(first["pages"], 2)
+            self.assertEqual(first["total"], 52)
+            self.assertEqual(len(second["items"]), 2)
+            self.assertEqual(second["items"][-1]["title"], "Title 100001")
+            self.assertEqual(second["page"], 2)
 
     def test_random_download_catalog_contains_five_unique_galleries(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -794,16 +777,11 @@ class LocalLibraryTests(unittest.TestCase):
                     zf.writestr(f"{gallery_id}/cover_page.html", "<html></html>")
             library = StubLibrary(manager, {})
 
-            rendered = library.random_downloaded_html()
-            refreshed = library.random_downloaded_html()
-
-            self.assertEqual(rendered.count('class="gallery"'), 5)
-            self.assertNotIn('class="nh-page-jump"', rendered)
-            self.assertIn('src="/catalog-thumbnail/', rendered)
-            ids = re.findall(r'href="/g/([0-9]+)/"', rendered)
-            self.assertEqual(len(set(ids)), 5)
-            refreshed_ids = re.findall(r'href="/downloads/g/([0-9]+)/"', refreshed)
-            self.assertNotEqual(ids, refreshed_ids)
+            catalog = CatalogAPI(library)
+            rendered = catalog.catalog({"path": ["/downloads/random"]})
+            self.assertEqual(len({item["id"] for item in rendered["items"]}), 5)
+            self.assertEqual(rendered["pages"], 1)
+            self.assertTrue(all(item["state"]["downloaded"] for item in rendered["items"]))
 
     def test_nested_cbz_is_extracted_without_removing_archive(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -858,7 +836,7 @@ class LocalLibraryTests(unittest.TestCase):
             self.assertEqual(thumbnail_body, b"image")
             self.assertEqual(thumbnail_response.getheader("Cache-Control"), "private, max-age=3600")
 
-    def test_library_same_origin_status_api_and_local_asset(self):
+    def test_library_same_origin_status_api_and_unknown_asset(self):
         with tempfile.TemporaryDirectory() as tmp:
             storage = Path(tmp)
             (storage / "123456.cbz").write_bytes(b"ready")
@@ -894,7 +872,7 @@ class LocalLibraryTests(unittest.TestCase):
                 taxonomy_body = json.loads(taxonomy_response.read())
                 conn.close()
                 conn = HTTPConnection("127.0.0.1", httpd.server_address[1], timeout=5)
-                conn.request("GET", "/_nh-local/assets/local.js")
+                conn.request("GET", "/_nh-local/app/assets/missing.js")
                 asset_response = conn.getresponse()
                 asset = asset_response.read()
                 conn.close()
@@ -907,8 +885,8 @@ class LocalLibraryTests(unittest.TestCase):
             self.assertTrue(body["galleries"]["123456"]["downloaded"])
             self.assertEqual(taxonomy_response.status, 200)
             self.assertEqual(taxonomy_body["counts"], {"artist/alice": 0})
-            self.assertEqual(asset_response.status, 200)
-            self.assertIn(b"/_nh-local/api", asset)
+            self.assertEqual(asset_response.status, 404)
+            self.assertIn(b"not found", asset)
 
     def test_library_download_catalog_routes_and_random_no_store(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -924,12 +902,12 @@ class LocalLibraryTests(unittest.TestCase):
             thread.start()
             try:
                 conn = HTTPConnection("127.0.0.1", httpd.server_address[1], timeout=5)
-                conn.request("GET", "/downloads/?page=1")
+                conn.request("GET", "/_nh-local/api/catalog?path=/downloads/&page=1")
                 downloads = conn.getresponse()
                 downloads_body = downloads.read().decode()
                 conn.close()
                 conn = HTTPConnection("127.0.0.1", httpd.server_address[1], timeout=5)
-                conn.request("GET", "/downloads/random/")
+                conn.request("GET", "/_nh-local/api/catalog?path=/downloads/random/")
                 random_response = conn.getresponse()
                 random_body = random_response.read().decode()
                 conn.close()
@@ -939,23 +917,25 @@ class LocalLibraryTests(unittest.TestCase):
                 thread.join(timeout=2)
 
             self.assertEqual(downloads.status, 200)
-            self.assertEqual(downloads.getheader("Cache-Control"), "no-cache")
-            self.assertEqual(downloads_body.count('class="gallery"'), 7)
+            self.assertEqual(downloads.getheader("Cache-Control"), "no-store")
+            self.assertEqual(len(json.loads(downloads_body)["items"]), 7)
             self.assertEqual(random_response.status, 200)
             self.assertEqual(random_response.getheader("Cache-Control"), "no-store")
-            self.assertEqual(random_body.count('class="gallery"'), 5)
+            self.assertEqual(len(json.loads(random_body)["items"]), 5)
 
     def test_library_base_path_routes_assets_html_api_and_redirects(self):
         with tempfile.TemporaryDirectory() as tmp:
             manager = DownloadManager(storage_dir=Path(tmp), autostart=False)
-            library = StubLibrary(
-                manager,
-                {
-                    "/": '<html><head></head><body><a href="/g/123456/"><img src="/logo.svg"></a></body></html>',
-                    "/search/?q=test": ("<html></html>", "/search?q=test"),
-                },
+            library = StubLibrary(manager, {})
+            dist = Path(tmp) / "dist"
+            (dist / "assets").mkdir(parents=True)
+            (dist / "index.html").write_text(
+                '<meta name="nh-base-path" content="__NH_BASE_PATH__">'
+                '<link rel="icon" href="__NH_BASE_PATH__/logo.png">'
+                '<script type="module" src="./assets/test-123.js"></script>'
             )
-            handler = make_library_handler(library, parse_networks(["127.0.0.1/32"]), base_path="/nh")
+            (dist / "assets/test-123.js").write_bytes(b"export default 123")
+            handler = make_library_handler(library, parse_networks(["127.0.0.1/32"]), base_path="/nh", frontend_dist=dist)
             httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
             thread = threading.Thread(target=httpd.serve_forever, daemon=True)
             thread.start()
@@ -971,7 +951,7 @@ class LocalLibraryTests(unittest.TestCase):
             try:
                 outside, _ = request("GET", "/")
                 home, home_body = request("GET", "/nh/")
-                asset, asset_body = request("GET", "/nh/_nh-local/assets/local.js")
+                asset, asset_body = request("GET", "/nh/_nh-local/app/assets/test-123.js")
                 brand_logo, brand_logo_body = request("GET", "/nh/logo.png")
                 legacy_logo, legacy_logo_body = request("GET", "/nh/logo.svg")
                 legacy_favicon, legacy_favicon_body = request("GET", "/nh/favicon.ico")
@@ -982,7 +962,9 @@ class LocalLibraryTests(unittest.TestCase):
                     body=api_payload,
                     headers={"Content-Type": "application/json"},
                 )
-                redirect, _ = request("GET", "/nh/search/?q=test")
+                redirect, _ = request("GET", "/nh/downloads/g/123456/2/?q=test")
+                unknown, _ = request("GET", "/nh/_nh-local/api/unknown")
+                missing, _ = request("GET", "/nh/media/123456/no.jpg")
             finally:
                 httpd.shutdown()
                 httpd.server_close()
@@ -991,12 +973,16 @@ class LocalLibraryTests(unittest.TestCase):
             rendered = home_body.decode()
             self.assertEqual(outside.status, 404)
             self.assertEqual(home.status, 200)
-            self.assertIn('href="/nh/g/123456/"', rendered)
-            self.assertIn('src="/nh/logo.png"', rendered)
-            self.assertIn('rel="icon" type="image/png" href="/nh/logo.png"', rendered)
-            self.assertNotIn("favicon.png", rendered)
+            self.assertIn('content="/nh"', rendered)
+            self.assertIn('href="/nh/logo.png"', rendered)
+            self.assertIn('src="/nh/_nh-local/app/assets/test-123.js"', rendered)
+            self.assertEqual(home.getheader("Cache-Control"), "no-cache")
             self.assertEqual(asset.status, 200)
-            self.assertIn(b"BASE_PATH", asset_body)
+            self.assertIn("javascript", asset.getheader("Content-Type"))
+            self.assertIn("immutable", asset.getheader("Cache-Control"))
+            self.assertEqual(asset_body, b"export default 123")
+            self.assertEqual(unknown.status, 404)
+            self.assertEqual(missing.status, 404)
             expected_logo = (Path(__file__).resolve().parents[1] / "logo.png").read_bytes()
             for response, body in (
                 (brand_logo, brand_logo_body),
@@ -1009,7 +995,7 @@ class LocalLibraryTests(unittest.TestCase):
                 self.assertEqual(body, expected_logo)
             self.assertEqual(api.status, 200)
             self.assertEqual(redirect.status, 302)
-            self.assertEqual(redirect.getheader("Location"), "/nh/search?q=test")
+            self.assertEqual(redirect.getheader("Location"), "/nh/g/123456/2/?q=test")
 
 
 if __name__ == "__main__":

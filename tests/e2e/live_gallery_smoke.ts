@@ -1,59 +1,35 @@
 import { chromium } from "playwright";
-import { assert, assertEquals, assertMatch } from "jsr:@std/assert";
+import { assertEquals, assertMatch } from "jsr:@std/assert";
 
 const enabled = Deno.env.get("NH_RUN_LIVE_E2E") === "1";
-const baseUrl = (Deno.env.get("NH_E2E_BASE_URL") || "http://127.0.0.1:8766").replace(/\/$/, "");
+const base = (Deno.env.get("NH_E2E_BASE_URL") || "http://127.0.0.1:8766").replace(/\/$/, "");
 
 Deno.test({
-  name: "live gallery canonical navigation, assets, and controls",
+  name: "live read-only catalog, branding, and deep-link navigation",
   ignore: !enabled,
   fn: async () => {
     const browser = await chromium.launch({ headless: true, channel: "chromium" });
     try {
       const page = await browser.newPage();
-      const brokenAssets: string[] = [];
-      page.on("response", (response) => {
-        if (response.url().includes("/_app/") && response.status() >= 400) {
-          brokenAssets.push(`${response.status()} ${response.url()}`);
-        }
+      await page.route("**/*", route => {
+        const request = route.request();
+        if (request.resourceType() === "image" || request.method() !== "GET") return route.abort();
+        return route.continue();
       });
-
-      await page.goto(`${baseUrl}/search/?q=test`, { waitUntil: "networkidle" });
-      assertEquals(new URL(page.url()).pathname, "/search");
-      assert((await page.locator(".gallery").count()) > 0);
-      await page.locator(".gallery .nh-thumb-download-button, .gallery .nh-downloaded-controls").first().waitFor({ timeout: 10_000 });
-      const previewHref = await page.locator(".gallery:has(.nh-thumb-download-button) a.cover").first().getAttribute("href");
-      assertEquals(brokenAssets, []);
-
-      await page.goto(`${baseUrl}/downloads/`, { waitUntil: "networkidle" });
-      assertEquals(await page.locator(".nh-catalog-grid .gallery").count(), 25);
-      assertEquals(await page.locator('a[href="/downloads/random/"]').count() > 0, true);
-
-      await page.goto(`${baseUrl}/downloads/random/`, { waitUntil: "networkidle" });
-      const firstRandom = await page.locator(".nh-catalog-grid .gallery a.cover").evaluateAll((items) => items.map((item) => item.getAttribute("href")));
-      assertEquals(firstRandom.length, 5);
-      await page.reload({ waitUntil: "networkidle" });
-      const secondRandom = await page.locator(".nh-catalog-grid .gallery a.cover").evaluateAll((items) => items.map((item) => item.getAttribute("href")));
-      assertEquals(secondRandom.length, 5);
-      assert(JSON.stringify(firstRandom) !== JSON.stringify(secondRandom));
-
-      if (previewHref) {
-        await page.route("**/preview-media/**", (route) => route.abort());
-        await page.goto(`${baseUrl}${previewHref}1/`, { waitUntil: "domcontentloaded" });
-        assertEquals(await page.locator(".nh-preview-label").textContent(), "Temporary preview");
-        assertMatch(await page.locator('a[aria-label="Next page"] img').getAttribute("src") || "", /^\/preview-media\/\d+\/1$/);
-        await page.unroute("**/preview-media/**");
+      const assets: number[] = [];
+      page.on("response", response => {
+        if (response.url().includes("/_nh-local/app/assets/")) assets.push(response.status());
+      });
+      for (const [path, heading] of [["/search/?q=test", "Search results"], ["/downloads/", "Downloads"], ["/tags/", "Tags"]]) {
+        await page.goto(base + path);
+        await page.getByRole("heading", { name: heading, exact: true }).waitFor();
+        await page.waitForFunction(() => !document.querySelector('[aria-label="Loading catalog"]'));
+        assertEquals(await page.getByRole("alert").count(), 0);
       }
-
-      await page.goto(`${baseUrl}/tags/`, { waitUntil: "networkidle" });
-      assertEquals(new URL(page.url()).pathname, "/tags");
-      assertMatch(await page.title(), /Tags/i);
-      assertEquals(brokenAssets, []);
-
-      await page.goto(`${baseUrl}/random/`, { waitUntil: "networkidle" });
-      assertMatch(new URL(page.url()).pathname, /^\/g\/\d+\/$/);
-      await page.locator("#nh-downloader-button").waitFor({ timeout: 10_000 });
-      assertEquals(brokenAssets, []);
+      await page.goto(base + "/random/");
+      assertMatch(new URL(page.url()).pathname, /\/g\/\d+\/$/);
+      await page.getByRole("heading", { level: 1 }).waitFor();
+      assertEquals(assets.every(status => status === 200 || status === 304), true);
     } finally {
       await browser.close();
     }

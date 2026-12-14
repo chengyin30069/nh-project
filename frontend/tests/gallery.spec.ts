@@ -1,0 +1,217 @@
+import { expect, test } from '@playwright/test';
+import type { Page } from '@playwright/test';
+
+const cards = (page: Page) => page.locator('[data-gallery-id]');
+const card = (page: Page, id: string) => page.locator(`[data-gallery-id="${id}"]`);
+const menu = (page: Page) => page.getByRole('region', { name: 'Batch actions' });
+
+async function drag(page: Page, from: string, to: string) {
+  await card(page, from).scrollIntoViewIfNeeded();
+  const start = await card(page, from).boundingBox();
+  const end = await card(page, to).boundingBox();
+  if (!start || !end) throw new Error('Missing card bounds');
+  await page.mouse.move(start.x + start.width / 2, start.y + 30);
+  await page.mouse.down();
+  await page.mouse.move(end.x + end.width / 2, end.y + 100, { steps: 10 });
+  await page.mouse.up();
+  await expect(menu(page)).toBeVisible();
+}
+
+test('catalog navigation, deep links, search, taxonomy and large pagination', async ({ page }) => {
+  await page.goto('./');
+  await expect(page.getByRole('heading', { name: 'Discover' })).toBeVisible();
+  await expect(cards(page)).toHaveCount(42);
+  await page.getByRole('link', { name: 'Downloads', exact: true }).click();
+  await expect(page.getByText('30,063 galleries')).toBeVisible();
+  await expect(cards(page)).toHaveCount(50);
+  await page.getByRole('combobox', { name: 'Sort', exact: true }).selectOption('id');
+  await expect(cards(page).first()).toHaveAttribute('data-gallery-id', '59999');
+  await page.getByRole('link', { name: 'Next page', exact: true }).click();
+  await expect(page).toHaveURL(/page=2/);
+  await expect(cards(page).first()).toHaveAttribute('data-gallery-id', '59949');
+  await page.getByRole('spinbutton', { name: 'Page number' }).fill('600');
+  await page.getByRole('button', { name: 'Go', exact: true }).click();
+  await expect(page.getByText('Page 600 of 602')).toBeVisible();
+
+  const search = page.getByRole('searchbox', { name: 'Search galleries' });
+  await search.fill('Atlas specimen 59990');
+  await expect(page.getByRole('heading', { name: 'Search results' })).toBeVisible();
+  await expect(cards(page)).toHaveCount(1);
+  await page.getByRole('link', { name: 'Artists', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Artists' })).toBeVisible();
+  await page.getByRole('searchbox', { name: 'Find a classification' }).fill('Ali');
+  await expect(page).toHaveURL(/q=Ali/);
+  await page.getByRole('link', { name: /Alice/ }).click();
+  await expect(page.getByRole('heading', { name: 'Alice' })).toBeVisible();
+  await expect(page).toHaveURL(/downloads\/artist\/alice/);
+  await page.getByRole('link', { name: 'All galleries', exact: true }).click();
+  await expect(page).toHaveURL(/\/nh\/artist\/alice/);
+
+  await page.goto('./downloads/g/9/?bookmarked=1');
+  await expect(page).toHaveURL(/\/nh\/g\/9\/\?bookmarked=1/);
+  await expect(page.getByRole('heading', { name: 'Moss Atlas' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Read locally' })).toBeVisible();
+  await page.getByRole('combobox', { name: 'Classification scope' }).selectOption('remote');
+  await expect(page.locator('dd').getByRole('link', { name: 'Alice 782' })).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole('combobox', { name: 'Classification scope' })).toHaveValue('remote');
+  await page.getByRole('button', { name: 'Show related galleries' }).click();
+  await expect(cards(page)).toHaveCount(3);
+  await drag(page, '1080', '1082');
+  await menu(page).getByRole('button', { name: 'Download items (3)' }).click();
+  await expect(card(page, '1082').getByText('Downloaded', { exact: true })).toBeVisible({ timeout: 10000 });
+  await drag(page, '1080', '1082');
+  await menu(page).getByRole('button', { name: 'Delete downloaded (3)' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Delete 3 galleries' }).click();
+  await expect(page.getByRole('status').filter({ hasText: '3 deleted · 0 skipped · 0 failed' })).toBeVisible();
+});
+
+test('reader supports jump bounds, original size, keyboard, image halves and remote preview', async ({ page }) => {
+  await page.goto('./g/9/1/');
+  const image = page.getByAltText('Page 1', { exact: true });
+  await expect(image).toBeVisible();
+  const fitted = await image.boundingBox();
+  expect(fitted?.height).toBeLessThan(900);
+  await page.getByRole('combobox', { name: 'Reader size' }).selectOption('original');
+  await expect.poll(async () => (await image.boundingBox())?.height).toBeGreaterThan(1000);
+  await page.locator('.stage').evaluate(element => { element.scrollLeft = 130; });
+  const visibleImage = await image.boundingBox();
+  if (!visibleImage) throw new Error('Missing original image');
+  await page.mouse.click(Math.max(20, visibleImage.x + 40), visibleImage.y + 30);
+  await expect(page).toHaveURL(/\/g\/9\/$/);
+  await page.getByRole('link', { name: 'Read locally' }).click();
+  await expect(page.getByRole('combobox', { name: 'Reader size' })).toHaveValue('original');
+  await page.getByRole('combobox', { name: 'Reader size' }).selectOption('fit');
+  await page.getByRole('spinbutton', { name: 'Reader page number' }).fill('999');
+  await page.getByRole('button', { name: 'Go', exact: true }).click();
+  await expect(page).toHaveURL(/\/g\/9\/1\//);
+  await page.getByRole('spinbutton', { name: 'Reader page number' }).fill('5');
+  await page.getByRole('button', { name: 'Go', exact: true }).click();
+  await expect(page.getByAltText('Page 5')).toBeVisible();
+  await page.locator('.stage').click({ position: { x: 2, y: 2 } });
+  for (const number of [6, 7, 8]) {
+    await page.keyboard.press('ArrowRight');
+    await expect(page.getByAltText('Page ' + number)).toBeVisible();
+  }
+  await page.keyboard.press('ArrowRight');
+  await expect(page).toHaveURL(/\/g\/9\/$/);
+
+  await page.goto('./g/1088/1/');
+  await expect(page.getByText('Temporary preview')).toBeVisible();
+  await expect(page.getByAltText('Page 1')).toBeVisible();
+  const picture = await page.getByAltText('Page 1').boundingBox();
+  if (!picture) throw new Error('Missing preview');
+  await page.mouse.click(picture.x + picture.width * .8, picture.y + 25);
+  await expect(page.getByAltText('Page 2')).toBeVisible();
+});
+
+test('ordinary clicks, modified clicks, reverse marquee, menu cancellation and auto-scroll', async ({ page, context }) => {
+  await page.goto('./search/');
+  await expect(cards(page)).toHaveCount(36);
+  const link = card(page, '9').getByRole('link');
+  await link.click();
+  await expect(page).toHaveURL(/\/g\/9\//);
+  await page.goBack();
+  const tab = context.waitForEvent('page');
+  await link.click({ modifiers: ['Control'] });
+  const opened = await tab;
+  await expect(opened).toHaveURL(/\/nh\/g\/9\//);
+  await opened.close();
+  await page.bringToFront();
+  await drag(page, '1002', '9');
+  await expect(menu(page).getByText('6 selected', { exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(menu(page)).not.toBeVisible();
+  await expect(page.locator('[data-selected="true"]')).toHaveCount(0);
+  await drag(page, '9', '1002');
+  await page.getByRole('heading', { name: 'Search results' }).click();
+  await expect(menu(page)).not.toBeVisible();
+
+  const select = page.getByRole('button', { name: 'Select galleries' });
+  await select.click();
+  await page.getByRole('button', { name: 'Select Moss Atlas', exact: true }).focus();
+  await page.keyboard.press('Escape');
+  await expect(select).toBeFocused();
+
+  const from = await card(page, '9').boundingBox();
+  if (!from) throw new Error('Missing start card');
+  await page.mouse.move(from.x + 20, from.y + 30);
+  await page.mouse.down();
+  await page.mouse.move(1370, 895, { steps: 12 });
+  await expect.poll(async () => page.evaluate(() => window.scrollY)).toBeGreaterThan(250);
+  await page.mouse.up();
+  await expect(menu(page)).toBeVisible();
+  expect(await page.locator('[data-selected="true"]').count()).toBeGreaterThan(12);
+  const menuBounds = await menu(page).boundingBox();
+  expect((menuBounds?.y ?? 900) + (menuBounds?.height ?? 0)).toBeLessThanOrEqual(900);
+  await page.keyboard.press('Escape');
+});
+
+test('mixed selections, queued downloads, one confirmation, and a partial delete failure', async ({ page }) => {
+  await page.goto('./search/');
+  await expect(cards(page)).toHaveCount(36);
+  await drag(page, '9', '1001');
+  await expect(menu(page).getByText('3 downloaded · 2 not downloaded')).toBeVisible();
+  await menu(page).getByRole('button', { name: 'Download items (2)' }).click();
+  await expect(page.getByRole('status').filter({ hasText: '2 queued · 0 skipped · 0 failed' })).toBeVisible();
+  await expect(card(page, '1000').getByText('Downloaded', { exact: true })).toBeVisible({ timeout: 10000 });
+
+  await drag(page, '9', '101');
+  await menu(page).getByRole('button', { name: 'Delete downloaded (3)' }).click();
+  const confirmation = page.getByRole('dialog');
+  await expect(confirmation.getByRole('heading', { name: 'Delete 3 galleries?' })).toBeVisible();
+  await expect(confirmation.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  await confirmation.getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.getByRole('button', { name: 'Select galleries' })).toBeFocused();
+  await expect(card(page, '9').getByText('Downloaded', { exact: true })).toBeVisible();
+  await drag(page, '9', '101');
+  await menu(page).getByRole('button', { name: 'Delete downloaded (3)' }).click();
+  await confirmation.getByRole('button', { name: 'Delete 3 galleries' }).click();
+  await expect(page.getByRole('alert').filter({ hasText: '2 deleted · 0 skipped · 1 failed (#101)' })).toBeVisible();
+  await expect(card(page, '9').getByRole('button', { name: 'Download Moss Atlas' })).toBeEnabled();
+  await expect(card(page, '101').getByText('Downloaded', { exact: true })).toBeVisible();
+
+  await card(page, '1004').getByRole('button', { name: /^Download / }).click();
+  await expect(card(page, '1004').getByText('Downloaded', { exact: true })).toBeVisible({ timeout: 10000 });
+  await card(page, '1004').getByRole('button', { name: /^Delete / }).click();
+  await confirmation.getByRole('button', { name: 'Delete gallery', exact: true }).click();
+  await expect(card(page, '1004').getByRole('button', { name: /^Download / })).toBeEnabled();
+
+  await page.getByRole('link', { name: /^Download queue/ }).first().click();
+  await expect(page.getByRole('heading', { name: 'Download queue' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Gallery #1000' })).toBeVisible();
+});
+
+test('handles server errors and cancels stale search results', async ({ page }) => {
+  await page.goto('./search/?q=error');
+  await expect(page.getByRole('alert')).toContainText('Catalog data is unavailable');
+  const search = page.getByRole('searchbox', { name: 'Search galleries' });
+  await search.fill('slow');
+  await search.press('Enter');
+  await search.fill('Moss Atlas');
+  await search.press('Enter');
+  await expect(page).toHaveURL(/q=Moss\+Atlas/);
+  await expect(card(page, '9')).toBeVisible();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+test('grid, detail and mobile navigation fit the requested viewports', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  for (const [width, height] of [[1920, 1080], [1440, 900], [1280, 720], [768, 1024], [390, 844]]) {
+    await page.setViewportSize({ width, height });
+    await page.goto('./downloads/');
+    await expect(cards(page)).toHaveCount(50);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+    const rect = await cards(page).first().boundingBox();
+    expect(rect?.y).toBeLessThan(height);
+    await page.goto('./g/101/');
+    await expect(page.getByRole('heading', { level: 1 })).toContainText('Almanac');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+  }
+  await page.getByRole('button', { name: 'Open navigation' }).click();
+  await page.getByRole('link', { name: 'Settings' }).click();
+  await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible();
+  await page.getByRole('combobox', { name: 'Default page size' }).selectOption('original');
+  expect(errors).toEqual([]);
+});

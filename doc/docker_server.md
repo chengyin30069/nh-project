@@ -106,3 +106,15 @@ docker compose run --rm \
 `--restore-report /path/report.json` 指定報告位置。
 
 執行重建時不要同時啟動正式 server，避免兩個 process 同時修改同一個圖庫資料庫。
+
+## 前端建置與開發
+
+`server.Dockerfile` 的第一階段使用 Node.js 22 LTS 和 pnpm 10，依鎖檔執行
+`pnpm install --frozen-lockfile`、`pnpm check` 和 `pnpm build`。正式環境只從這個
+階段複製 `frontend/dist/`。既有 Docker Compose 掛載、Port、YAML 與網路設定可直接沿用。
+Nginx 使用路徑前綴時，`proxy_pass` 應保留該前綴並與 `server.base_path` 一致。
+
+直接執行 Python 的環境可從既有映像取出 `/app/frontend/dist/`，放在專案的同一路徑，
+或在 `frontend/` 執行 `pnpm install --frozen-lockfile && pnpm build`。開發期間使用
+`pnpm dev` 提供 HMR 與 API Proxy。後端有 `/nh` 前綴時，以
+`NH_DEV_BASE_PATH=/nh pnpm dev` 啟動並開啟 `http://localhost:5173/nh/`。

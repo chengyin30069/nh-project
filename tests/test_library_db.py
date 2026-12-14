@@ -7,6 +7,7 @@ import unittest
 import zipfile
 from pathlib import Path
 
+from server.catalog_api import CatalogAPI
 from server.library_db import LibraryDatabase, LibraryIndexer, parse_gallery_metadata
 from server.nh_server import DownloadManager, LocalLibrary, restore_library_from_database
 
@@ -197,28 +198,19 @@ class LibraryDatabaseTests(unittest.TestCase):
             manager = DownloadManager(storage_dir=storage, autostart=False)
             library = LocalLibrary(manager, cache_autostart=False)
 
-            catalog = library.local_search_html("Local", 1)
-            detail = library.gallery_html("123456")
-            reader = library.reader_html("123456", "1")
+            api = CatalogAPI(library)
+            catalog = api.catalog({"path": ["/downloads/search"], "q": ["Local"]})
+            detail = api.detail("123456")
+            reader = api.reader("123456", "1")
 
-            self.assertIn('href="/g/123456/"', catalog)
-            self.assertIn('action="/downloads/search/"', catalog)
-            self.assertIn('<input type="hidden" name="q" value="Local">', catalog)
-            self.assertIn('class="nh-page-jump"', catalog)
-            self.assertIn('data-upstream-href="/artist/alice/"', detail)
-            self.assertIn('data-local-href="/downloads/artist/alice/"', detail)
-            self.assertIn('href="/downloads/artist/alice/"', detail)
-            self.assertIn('[Alice] Local title [Digital]', catalog)
-            self.assertIn('<h1>[Alice] Local title [Digital]</h1><h2>猫本</h2>', detail)
-            self.assertIn('data-upstream-count="1001" data-local-count="1">1</span>', detail)
-            self.assertIn('src="/preview-thumbnail/123456/1"', detail)
-            self.assertIn(
-                '<a class="nh-local-gallery-cover-link" href="/g/123456/1/">', detail
-            )
-            self.assertIn('src="/media/123456/1.jpg"', reader)
-            self.assertIn('id="nh-reader-prev" href="/g/123456/"', reader)
-            self.assertIn('id="nh-reader-next" href="/g/123456/"', reader)
-            self.assertIn('data-nh-downloaded-gallery="true"', detail)
+            self.assertEqual([item["id"] for item in catalog["items"]], ["123456"])
+            self.assertEqual(detail["title"], "[Alice] Local title [Digital]")
+            self.assertEqual(detail["secondaryTitle"], "猫本")
+            artist = next(tag for tag in detail["tags"] if tag["type"] == "artist")
+            self.assertEqual((artist["slug"], artist["count"], artist["localCount"]), ("alice", 1001, 1))
+            self.assertEqual(detail["pages"][0]["thumbnail"], "/preview-thumbnail/123456/1")
+            self.assertEqual(reader["image"], "/media/123456/1.jpg")
+            self.assertTrue(detail["state"]["downloaded"])
 
     def test_content_thumbnail_is_fetched_from_cdn_once_then_cached(self):
         class ThumbnailLibrary(LocalLibrary):

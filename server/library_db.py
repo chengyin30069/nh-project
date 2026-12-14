@@ -663,19 +663,17 @@ class LibraryDatabase:
         unique = list(dict.fromkeys(values))
         if not unique:
             return {}
-        counts: dict[str, int] = {}
+        placeholders = ",".join("(?,?)" for _ in unique)
         with self._connect() as db:
-            for taxonomy_type, slug in unique:
-                if taxonomy_type not in GALLERY_TYPES:
-                    continue
-                row = db.execute(
-                    """SELECT count(*) FROM gallery_taxonomies gt JOIN taxonomies t
-                    ON t.id=gt.taxonomy_id AND t.type=gt.taxonomy_type
-                    WHERE t.type=? AND t.slug=?""",
-                    (taxonomy_type, slug),
-                ).fetchone()
-                counts[f"{taxonomy_type}/{slug}"] = int(row[0])
-        return counts
+            rows = db.execute(
+                f"""WITH requested(type,slug) AS (VALUES {placeholders})
+                    SELECT r.type,r.slug,count(gt.gallery_id)
+                    FROM requested r LEFT JOIN taxonomies t ON t.type=r.type AND t.slug=r.slug
+                    LEFT JOIN gallery_taxonomies gt ON gt.taxonomy_type=t.type AND gt.taxonomy_id=t.id
+                    GROUP BY r.type,r.slug""",
+                [value for pair in unique for value in pair],
+            )
+            return {f"{kind}/{slug}": count for kind, slug, count in rows if kind in GALLERY_TYPES}
 
     def languages(self, gallery_ids: list[str]) -> dict[str, list[str]]:
         """Fetch only language metadata for a complete catalog page in one query."""
