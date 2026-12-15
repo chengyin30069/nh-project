@@ -16,19 +16,34 @@
   let status = $derived(stateFor(item.state));
   let busy = $derived(status.status === 'queued' || status.status === 'running');
   let unavailable = $derived(!status.downloaded && status.status === 'failed');
+  let href = $derived(withBase(galleryUrl(item.id)));
 </script>
 
 <article class:selected data-gallery-id={item.id} data-selected={selected}>
-  <a class="gallery-link" href={withBase(galleryUrl(item.id))} target={selecting ? '_blank' : undefined} rel={selecting ? 'noopener' : undefined}
-    draggable="false" title={item.title}>
+  {#snippet artwork()}
     <div class="artwork">
       <Cover src={item.thumbnail} fallback={status.downloaded ? '/catalog-thumbnail/' + item.id : ''} />
       <div class="labels">
         {#if uncensored.test(item.title + ' ' + (item.secondaryTitle ?? ''))}<Badge tone="violet">Decensored</Badge>{/if}
       </div>
+      {#if selecting}
+        <button class="cover-select" type="button" data-marquee-cover aria-label={'Select ' + item.title}
+          aria-pressed={selected} onclick={toggle}>
+          <span class="check" aria-hidden="true">{#if selected}<Check size={16} />{/if}</span>
+        </button>
+      {/if}
     </div>
-    <span class="name">{item.title}</span>
-  </a>
+  {/snippet}
+
+  {#if selecting}
+    {@render artwork()}
+    <a class="gallery-link name" {href} target="_blank" rel="noopener" draggable="false">{item.title}</a>
+  {:else}
+    <a class="gallery-link" {href} draggable="false" title={item.title}>
+      {@render artwork()}
+      <span class="name">{item.title}</span>
+    </a>
+  {/if}
 
   <div class="card-meta">
     <span class="meta" title={status.error ?? undefined}>
@@ -49,11 +64,6 @@
         onclick={() => void applyBatch('download', [item.id])}><Download size={15} /></IconButton>
     {/if}
   </div>
-  {#if selecting || selected}
-    <button class="check" type="button" aria-label={'Select ' + item.title} aria-pressed={selected} onclick={toggle}>
-      {#if selected}<Check size={16} />{/if}
-    </button>
-  {/if}
 </article>
 
 <style>
@@ -73,7 +83,9 @@
   .meta :global(.error) { color: var(--danger); }
   .flag { line-height: 1; }
   .card-meta :global(.control) { width: 33px; min-height: 33px; }
+  .cover-select { position: absolute; inset: 0; width: 100%; border: 0; padding: 0; background: transparent; touch-action: pan-y pinch-zoom; }
+  .cover-select:focus-visible { outline-offset: -3px; }
   .check { position: absolute; top: 8px; left: 8px; background: var(--surface); color: var(--ink); width: 28px; height: 28px; border: 1px solid var(--muted); border-radius: 5px; display: grid; place-items: center; padding: 0; }
-  .check[aria-pressed="true"] { background: var(--brand); border-color: var(--brand); color: var(--brand-ink); }
-  @media (pointer: coarse) { .card-meta :global(.control), .check { width: 44px; min-height: 44px; } }
+  .cover-select[aria-pressed="true"] .check { background: var(--brand); border-color: var(--brand); color: var(--brand-ink); }
+  @media (pointer: coarse) { .card-meta :global(.control) { width: 44px; min-height: 44px; } }
 </style>

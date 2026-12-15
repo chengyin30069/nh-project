@@ -15,6 +15,7 @@
   let { items, toolbar }: { items: Gallery[]; toolbar?: Snippet<[Snippet]> } = $props();
   let selected = $state(new Set<string>());
   let box = $state<Box | null>(null);
+  let dragBase: Set<string> | null = null;
   let selecting = $state(false);
   let confirmation = $state<{ ids: string[]; title?: string } | null>(null);
   let selectionButton = $state<HTMLButtonElement>();
@@ -30,9 +31,18 @@
   let popular = $derived(items.filter(item => item.section === 'popular'));
   let regular = $derived(items.filter(item => item.section !== 'popular'));
 
-  function clear(restore = false) {
-    selected = new Set();
+  function finishDrag() {
+    dragBase = null;
     box = null;
+  }
+
+  function clearSelection() {
+    selected = new Set();
+    finishDrag();
+  }
+
+  function exitSelection(restore = false) {
+    clearSelection();
     selecting = false;
     if (restore) selectionButton?.focus();
   }
@@ -45,7 +55,7 @@
   }
 
   function toggleMode() {
-    if (selecting) clear();
+    if (selecting) exitSelection();
     else selecting = true;
   }
 
@@ -55,21 +65,22 @@
 
   function batchDownload() {
     void applyBatch('download', toDownload);
-    clear(true);
+    clearSelection();
+    selectionButton?.focus({ preventScroll: true });
   }
 
   function batchDelete() {
     if (!confirmation) return;
     const { ids } = confirmation;
     confirmation = null;
-    clear();
+    clearSelection();
     void applyBatch('delete', ids);
   }
 
   function key(event: KeyboardEvent) {
     if (confirmation || document.querySelector('dialog[open]')) return;
     if (event.key === 'Escape' && selecting) {
-      clear(true);
+      exitSelection(true);
     } else if (event.key.toLowerCase() === 's' && !event.repeat && !event.isComposing &&
         !event.ctrlKey && !event.metaKey && !event.altKey &&
         !(event.target instanceof Element && event.target.closest('input,textarea,select,[contenteditable],[role="textbox"]'))) {
@@ -136,7 +147,7 @@
       <Button tone="danger" disabled={!toDelete.length || downloads.busy} onclick={() => confirm(toDelete)}>
         <Trash2 size={16} /> Delete downloaded ({toDelete.length})
       </Button>
-      <Button tone="ghost" disabled={!selected.size} onclick={() => selected = new Set()}>
+      <Button tone="ghost" disabled={!selected.size} onclick={clearSelection}>
         <X size={16} /> Clear selection
       </Button>
     </div>
@@ -145,9 +156,20 @@
 
 <div class="gallery-list" class:selecting bind:clientWidth={gridWidth} style:--columns={columns} use:marquee={{
   enabled: selecting,
-  update(ids, area) { selected = ids; box = area; },
-  complete() { box = null; },
-  cancel() { box = null; },
+  update(ids, area) {
+    dragBase ??= selected;
+    const next = new Set(dragBase);
+    for (const id of ids) {
+      if (!next.delete(id)) next.add(id);
+    }
+    selected = next;
+    box = area;
+  },
+  complete: finishDrag,
+  cancel() {
+    if (dragBase) selected = dragBase;
+    finishDrag();
+  },
 }}>
   {#if popular.length}
     <section aria-label="Popular galleries">
@@ -171,14 +193,14 @@
 {/if}
 
 <Dialog count={confirmation?.ids.length ?? 0} title={confirmation?.title} onconfirm={batchDelete}
-  oncancel={() => { confirmation = null; clear(); }} fallbackFocus={() => selectionButton} />
+  oncancel={() => confirmation = null} fallbackFocus={() => selectionButton} />
 
 <style>
   .selection-toolbar { display: flex; justify-content: end; margin: 0 0 var(--space-3); }
   .grid-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
   .gallery-list { min-width: 0; }
   .selecting { user-select: none; cursor: crosshair; }
-  .gallery-list:global([data-marquee-active]) :global(a) { cursor: crosshair; }
+  .gallery-list:global([data-marquee-active]) :global(:is(a, [data-marquee-cover])) { cursor: crosshair; }
   .gallery-list section + section { margin-top: var(--space-6); }
   h2 { margin-bottom: var(--space-3); }
   .grid { display: grid; grid-template-columns: repeat(var(--columns), minmax(0, 1fr)); gap: var(--space-3); }

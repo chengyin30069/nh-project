@@ -4,7 +4,7 @@ import type { BatchAction, GalleryStatus, Queue } from '../api/types';
 import { batchMessage } from './selection';
 
 const states = new SvelteMap<string, GalleryStatus>();
-export const downloads = $state({ queue: null as Queue | null, queueError: '', busy: false,
+export const downloads = $state({ queue: null as Queue | null, queueError: '', busy: false, deletionVersion: 0,
   toast: null as { text: string; error: boolean } | null });
 let mutation = 0;
 let toastTimer: ReturnType<typeof setTimeout>;
@@ -56,6 +56,7 @@ export async function applyBatch(action: BatchAction, ids: string[]) {
     const result = await api.batch(action, ids);
     update(result.results.map(item => item.state));
     invalidateCatalog();
+    if (action === 'delete' && result.results.some(item => !item.state.downloaded)) downloads.deletionVersion++;
     downloads.toast = { text: batchMessage(result, action), error: result.counts.failed > 0 };
   } catch (error) {
     downloads.toast = { text: String(error), error: true };

@@ -96,10 +96,12 @@ correction applies if a concept has no literal match. The SQLite catalog returns
 setting is saved per deployment path. **Random downloads** draws five galleries
 by default and lets you choose a new count before shuffling.
 
-Press **S** or choose **Select galleries** to enter selection mode. Drag across
-cards or use their checkboxes. The batch bar shows which downloads and
-deletions are available. Gallery links open in a new tab while selection is
-active. Press **S** or **Esc** to return to normal browsing.
+Press **S** or choose **Select galleries** to enter selection mode. Click covers
+or drag a rectangle across cards to toggle their selection. You can start
+dragging from either side of the grid. Clicking a title opens a new tab.
+Selection mode stays active after batch actions, and
+the local catalog fills vacancies after deletions. Press **S** or **Esc** to
+return to normal browsing.
 Local artist and group directories expose each name in a pipe-separated alias
 as a browse link.
 

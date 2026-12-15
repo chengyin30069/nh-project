@@ -127,10 +127,19 @@ test('normal clicks, selection tabs, reverse marquee and auto-scroll', async ({ 
   await page.bringToFront();
   await drag(page, '1001', '9');
   await expect(menu(page).getByText('5 selected', { exact: true })).toBeVisible();
+  await drag(page, '1002', '1003');
+  await expect(menu(page).getByText('7 selected', { exact: true })).toBeVisible();
+  await expect(card(page, '9')).toHaveAttribute('data-selected', 'true');
+  await expect(card(page, '1003')).toHaveAttribute('data-selected', 'true');
   await page.keyboard.press('Escape');
   await expect(menu(page)).not.toBeVisible();
   await expect(page.locator('[data-selected="true"]')).toHaveCount(0);
   await page.keyboard.press('s');
+  const cover = card(page, '9').getByRole('button', { name: 'Select Moss Atlas', exact: true });
+  await cover.click();
+  await expect(cover).toHaveAttribute('aria-pressed', 'true');
+  await expect(menu(page).getByText('1 selected', { exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/\/nh\/search\//);
   const newTab = page.waitForEvent('popup');
   await link.click();
   const selectionTab = await newTab;
@@ -138,9 +147,11 @@ test('normal clicks, selection tabs, reverse marquee and auto-scroll', async ({ 
   await selectionTab.close();
   await page.bringToFront();
   await expect(page).toHaveURL(/\/nh\/search\//);
-  await expect(menu(page)).toBeVisible();
+  await expect(cover).toHaveAttribute('aria-pressed', 'true');
+  await cover.click();
+  await expect(menu(page).getByText('0 selected', { exact: true })).toBeVisible();
 
-  await page.getByRole('button', { name: 'Select Moss Atlas', exact: true }).focus();
+  await cover.focus();
   await page.keyboard.press('Escape');
   await expect(page.getByRole('button', { name: 'Select galleries' })).toBeFocused();
   await page.keyboard.press('s');
@@ -160,6 +171,35 @@ test('normal clicks, selection tabs, reverse marquee and auto-scroll', async ({ 
   await page.keyboard.press('Escape');
 });
 
+test('marquee starts from both gutters and toggles only cards inside the current rectangle', async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await page.goto('./search/');
+  await expect(cards(page)).toHaveCount(36);
+  await page.keyboard.press('s');
+  for (const id of ['9', '1001']) await card(page, id).getByRole('button', { name: /^Select / }).click();
+
+  const middle = await card(page, '101').boundingBox();
+  const last = await card(page, '1001').boundingBox();
+  if (!middle || !last) throw new Error('Missing card bounds');
+  const y = middle.y + 30;
+  const selectedIds = () => page.locator('[data-selected="true"]').evaluateAll(elements => elements.map(element => element.getAttribute('data-gallery-id')));
+  const rightGutter = await page.evaluate(() => document.documentElement.clientWidth - 4);
+
+  await page.mouse.move(4, y);
+  await page.mouse.down();
+  await page.mouse.move(last.x + last.width / 2, y + 60, { steps: 10 });
+  await expect.poll(selectedIds).toEqual(['100', '101', '1000']);
+  await page.mouse.move(middle.x + middle.width / 2, y + 60, { steps: 5 });
+  await page.mouse.up();
+  await expect.poll(selectedIds).toEqual(['100', '101', '1001']);
+
+  await page.mouse.move(rightGutter, y);
+  await page.mouse.down();
+  await page.mouse.move(middle.x + middle.width / 2, y + 60, { steps: 10 });
+  await page.mouse.up();
+  await expect.poll(selectedIds).toEqual(['100', '1000']);
+});
+
 test('mixed selections, queued downloads, one confirmation, and a partial delete failure', async ({ page }) => {
   await page.goto('./search/');
   await expect(cards(page)).toHaveCount(36);
@@ -167,6 +207,7 @@ test('mixed selections, queued downloads, one confirmation, and a partial delete
   await expect(menu(page).getByText('5 selected', { exact: true })).toBeVisible();
   await menu(page).getByRole('button', { name: 'Download items (2)' }).click();
   await expect(page.getByRole('status').filter({ hasText: '2 queued · 0 skipped · 0 failed' })).toBeVisible();
+  await expect(menu(page).getByText('0 selected', { exact: true })).toBeVisible();
   await expect(card(page, '1000').getByText('Downloaded', { exact: true })).toBeVisible({ timeout: 10000 });
 
   await drag(page, '9', '101');
@@ -175,12 +216,12 @@ test('mixed selections, queued downloads, one confirmation, and a partial delete
   await expect(confirmation.getByRole('heading', { name: 'Delete 3 galleries?' })).toBeVisible();
   await expect(confirmation.getByRole('button', { name: 'Cancel' })).toBeFocused();
   await confirmation.getByRole('button', { name: 'Cancel' }).click();
-  await expect(page.getByRole('button', { name: 'Select galleries' })).toBeFocused();
+  await expect(menu(page).getByRole('button', { name: 'Delete downloaded (3)' })).toBeFocused();
   await expect(card(page, '9').getByText('Downloaded', { exact: true })).toBeVisible();
-  await drag(page, '9', '101');
   await menu(page).getByRole('button', { name: 'Delete downloaded (3)' }).click();
   await confirmation.getByRole('button', { name: 'Delete 3 galleries' }).click();
   await expect(page.getByRole('alert').filter({ hasText: '2 deleted · 0 skipped · 1 failed (#101)' })).toBeVisible();
+  await expect(menu(page).getByText('0 selected', { exact: true })).toBeVisible();
   await expect(card(page, '9').getByRole('button', { name: 'Download Moss Atlas' })).toBeEnabled();
   await expect(card(page, '101').getByText('Downloaded', { exact: true })).toBeVisible();
 
@@ -193,6 +234,30 @@ test('mixed selections, queued downloads, one confirmation, and a partial delete
   await page.getByRole('link', { name: /^Download queue/ }).first().click();
   await expect(page.getByRole('heading', { name: 'Download queue' })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Gallery #1000' })).toBeVisible();
+});
+
+test('local batch deletion fills vacancies without leaving selection mode', async ({ page, request }) => {
+  const ids = ['60000', '60001'];
+  const batch = await request.post('./_nh-local/api/batch/download', { data: { ids } });
+  expect((await batch.json()).counts.succeeded).toBe(2);
+  await expect.poll(async () => {
+    const response = await request.post('./_nh-local/api/galleries/status', { data: { ids } });
+    const { galleries } = await response.json();
+    return ids.every(id => galleries[id]?.downloaded);
+  }).toBe(true);
+
+  await page.goto('./downloads/?sort=id');
+  await expect(cards(page)).toHaveCount(50);
+  await expect(cards(page).last()).toHaveAttribute('data-gallery-id', '59952');
+  await drag(page, '60001', '60000');
+  await menu(page).getByRole('button', { name: 'Delete downloaded (2)' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Delete 2 galleries' }).click();
+  await expect(cards(page).first()).toHaveAttribute('data-gallery-id', '59999');
+  await expect(cards(page).last()).toHaveAttribute('data-gallery-id', '59950');
+  await expect(cards(page)).toHaveCount(50);
+  await expect(page.getByText('30,063 galleries')).toBeVisible();
+  await expect(menu(page).getByText('0 selected', { exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/\/downloads\/\?sort=id$/);
 });
 
 test('handles server errors and cancels stale search results', async ({ page }) => {

@@ -5,7 +5,7 @@
   import type { Catalog } from '../api/types';
   import { classify, directories, urlWith, withBase } from '../app/paths';
   import { navigate } from '../app/router.svelte';
-  import { stateFor } from '../features/downloads.svelte';
+  import { downloads, stateFor } from '../features/downloads.svelte';
   import GalleryGrid from '../components/GalleryGrid.svelte';
   import Button from '../components/ui/Button.svelte';
   import Badge from '../components/ui/Badge.svelte';
@@ -28,7 +28,8 @@
   let result = $state<Catalog | null>(null);
   let failure = $state('');
   let refresh = $state(0);
-  let gridKey = $state(0);
+  let gridKey = $derived(refresh + ':' + path + '?' + params.toString());
+  let previousKey = '';
   let timer: ReturnType<typeof setTimeout>;
 
   let taxonomyName = $derived(info.taxonomy ? decodeURIComponentSafe(info.taxonomy[2]).replaceAll('-', ' ') : '');
@@ -75,14 +76,16 @@
 
   $effect(() => {
     const key = { path: info.path, q: query, page, sort: sorting, limit: info.random ? drawLimit : undefined };
-    const version = refresh;
+    if (info.local) void downloads.deletionVersion;
     const controller = new AbortController();
-    result = null;
+    if (gridKey !== previousKey) {
+      result = null;
+      previousKey = gridKey;
+    }
     failure = '';
     api.catalog(key, controller.signal).then(data => {
       if (controller.signal.aborted) return;
       result = data;
-      gridKey = version;
     }).catch(error => {
       if (!controller.signal.aborted) failure = error instanceof Error ? error.message : String(error);
     });
@@ -141,14 +144,17 @@
   </div>
 {/snippet}
 
-{#if !info.random && (info.directory || !cards.length)}{@render filters()}{/if}
+{#if !info.random && (info.directory || !result)}{@render filters()}{/if}
 
 {#if failure}
   <ErrorState message={failure} retry={() => refresh++} />
-{:else if !result}
-  <div class="loading" role="status" aria-label="Loading catalog">
-    {#each Array(info.directory ? 4 : 8) as _, index (index)}<Skeleton />{/each}
-  </div>
+{/if}
+{#if !result}
+  {#if !failure}
+    <div class="loading" role="status" aria-label="Loading catalog">
+      {#each Array(info.directory ? 4 : 8) as _, index (index)}<Skeleton />{/each}
+    </div>
+  {/if}
 {:else if info.directory}
   {#if result.entries.length}
     <ul class="directory">
@@ -161,13 +167,14 @@
   {:else}
     <EmptyState title="No classifications found" detail={query ? 'Try a different name.' : undefined} />
   {/if}
-{:else if cards.length}
-  {#key gridKey + ':' + path + '?' + params.toString()}
+{:else}
+  {#key gridKey}
     <GalleryGrid items={cards} toolbar={info.random ? undefined : filters} />
   {/key}
-{:else}
-  <EmptyState title={info.local && !query && !scoped ? 'No downloaded galleries' : 'No galleries found'}
-    detail={query ? 'Try a different search.' : info.local ? 'Browse all galleries to add to your library.' : undefined} />
+  {#if !cards.length}
+    <EmptyState title={info.local && !query && !scoped ? 'No downloaded galleries' : 'No galleries found'}
+      detail={query ? 'Try a different search.' : info.local ? 'Browse all galleries to add to your library.' : undefined} />
+  {/if}
 {/if}
 
 {#if result}<Pagination page={result.page} pages={result.pages} url={pageUrl} />{/if}

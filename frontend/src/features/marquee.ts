@@ -8,7 +8,7 @@ interface MarqueeOptions {
   cancel: () => void;
 }
 
-const controls = 'button,input,select,textarea,label,summary,[role="button"],[contenteditable="true"]';
+const controls = 'button:not([data-marquee-cover]),input,select,textarea,label,summary,[role="button"],[contenteditable="true"]';
 const threshold = 6;
 const edge = 56;
 
@@ -73,6 +73,11 @@ export function marquee(node: HTMLElement, options: MarqueeOptions) {
     if (!options.enabled || pointer !== null || event.pointerType !== 'mouse' || !event.isPrimary || event.button !== 0 ||
         event.ctrlKey || event.metaKey || event.altKey || event.shiftKey ||
         !(event.target instanceof Element) || event.target.closest(controls)) return;
+    if (!node.contains(event.target)) {
+      const { top, bottom, left, right } = node.getBoundingClientRect();
+      if (event.clientY < top || event.clientY >= bottom || (event.clientX >= left && event.clientX < right) ||
+          event.clientX >= document.documentElement.clientWidth || event.target.closest('a,header,nav,dialog')) return;
+    }
     suppressClick = false;
     pointer = event.pointerId;
     origin = cursor = point(event);
@@ -147,7 +152,7 @@ export function marquee(node: HTMLElement, options: MarqueeOptions) {
     schedule();
   });
   observer.observe(node);
-  node.addEventListener('pointerdown', down, { signal });
+  window.addEventListener('pointerdown', down, { signal });
   node.addEventListener('lostpointercapture', cancel, { signal });
   node.addEventListener('dragstart', nativeDrag, { signal });
   window.addEventListener('pointermove', move, { signal });
@@ -156,7 +161,7 @@ export function marquee(node: HTMLElement, options: MarqueeOptions) {
   window.addEventListener('blur', cancel, { signal });
   window.addEventListener('keydown', key, { signal });
   window.addEventListener('scroll', schedule, { signal, passive: true });
-  node.addEventListener('click', click, { signal, capture: true });
+  window.addEventListener('click', click, { signal, capture: true });
   return {
     update(next: MarqueeOptions) {
       options = next;
