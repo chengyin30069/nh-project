@@ -45,6 +45,32 @@ class LibraryPresentationTests(unittest.TestCase):
             db.delete_gallery("2")
             self.assertEqual(db.taxonomy_directory("artist"), ([], 0))
 
+    def test_piped_artist_and_group_names_are_local_aliases(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            storage = Path(tmp)
+            db = LibraryDatabase(storage)
+            first = [tag("artist", "Alice | Ｂob", 1), tag("artist", "Alice", 2),
+                     tag("group", "Studio One｜星組", 1), tag("tag", "Left|Right", 1)]
+            db.index_archive(write_gallery(storage, 1, metadata(1, first)))
+            db.index_archive(write_gallery(storage, 2, metadata(2, [tag("artist", "Bob", 3), tag("group", "星組", 2)])))
+            # Existing canonical slugs and archive metadata are still usable after reopening.
+            db = LibraryDatabase(storage)
+            for kind, slug, expected in (
+                ("artist", "alice", ["1"]), ("artist", "bob", ["2", "1"]),
+                ("group", "studio-one", ["1"]), ("group", "星組", ["2", "1"]),
+            ):
+                _, records, total = db.taxonomy(kind, slug)
+                self.assertEqual([item["id"] for item in records], expected)
+                self.assertEqual(total, len(expected))
+                self.assertEqual(db.taxonomy_counts([(kind, slug)])[f"{kind}/{slug}"], len(expected))
+            self.assertEqual(db.taxonomy("tag", "left")[2], 0)
+            rows, _ = db.taxonomy_directory("artist")
+            self.assertEqual({row["slug"]: row["count"] for row in rows}["bob"], 2)
+            rows, _ = db.taxonomy_directory("group")
+            self.assertEqual({row["slug"]: row["count"] for row in rows}["星組"], 2)
+            alice = next(tag for tag in db.gallery("1")["tags"] if tag["slug"] == "alice")
+            self.assertEqual(alice["local_count"], 1)
+
     def test_language_prefixes_in_every_local_catalog_and_missing_metadata(self):
         with tempfile.TemporaryDirectory() as tmp:
             storage = Path(tmp)

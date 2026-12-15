@@ -136,7 +136,7 @@ class FixtureLibrary(LocalLibrary):
             return UpstreamResponse(artwork(int(match[1]) % len(COLORS)), "image/png", "utf-8", 200, path)
         if re.fullmatch(r"api/v2/galleries/[0-9]+/related", route):
             cards = [{"id": number, "english_title": title(number), "japanese_title": "",
-                      "thumbnail": f"/fixture/{number}.png"} for number in (1080, 1081, 1082)]
+                      "thumbnail": f"/fixture/{number}.png", "tag_ids": [3]} for number in (1080, 1081, 1082)]
             data = json.dumps({"result": cards}).encode()
             return UpstreamResponse(data, "application/json", "utf-8", 200, path)
         if match := re.fullmatch(r"api/v2/tags/([^/]+)", route):
@@ -164,7 +164,8 @@ class FixtureLibrary(LocalLibrary):
                     time.sleep(.8)
                 ids = [gallery_id for gallery_id in ids if query.casefold() in title(gallery_id).casefold()]
             def tile(gallery_id):
-                return (f'<div class="gallery lang-cn"><a class="cover" href="/g/{gallery_id}/">'
+                language = {9: "gb", 100: "jp"}.get(gallery_id, "cn")
+                return (f'<div class="gallery lang-{language}"><a class="cover" href="/g/{gallery_id}/">'
                         f'<img data-src="/fixture/{gallery_id}.png" alt="">'
                         f'<div class="caption">{escape(title(gallery_id))}</div></a></div>')
             cards = "".join(map(tile, ids))

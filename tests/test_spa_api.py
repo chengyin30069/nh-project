@@ -3,11 +3,13 @@ import tempfile
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPConnection
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
 from server.catalog_api import CatalogAPI, UpstreamListing
-from server.nh_server import DownloadManager, LocalLibrary, ProxyResponse
+from server.nh_server import DownloadManager, LocalLibrary, ProxyResponse, make_library_handler, parse_networks
 
 
 class StructuredCatalogTests(unittest.TestCase):
@@ -28,6 +30,50 @@ class StructuredCatalogTests(unittest.TestCase):
         self.assertEqual(listing.cards["", "9"]["thumbnail"], "")
         self.assertEqual(listing.taxonomies["tag", "field-notes"]["count"], 1250)
         self.assertEqual(listing.pages, 20)
+
+    def test_real_upstream_language_classes_include_english_and_japanese(self):
+        listing = UpstreamListing(
+            '<div class="gallery lang-gb"><a href="/g/1/" class="cover">One</a></div>'
+            '<a href="/g/2/" class="cover lang-jp">Two</a>', '/'
+        )
+        self.assertEqual(listing.cards["", "1"]["languages"], ["english"])
+        self.assertEqual(listing.cards["", "2"]["languages"], ["japanese"])
+
+    def test_upstream_settings_reject_cross_origin_and_update_runtime_headers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = DownloadManager(storage_dir=Path(tmp), env={"NH_COOKIE": "old=1"}, autostart=False)
+            library = LocalLibrary(manager, env=manager.env, cache_autostart=False)
+            handler = make_library_handler(library, parse_networks(["127.0.0.1/32"]), base_path="/nh")
+            with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+                worker = threading.Thread(target=server.serve_forever)
+                worker.start()
+                try:
+                    def update(origin, cookie):
+                        with_headers = {"Content-Type": "application/json", "Origin": origin}
+                        connection = HTTPConnection("127.0.0.1", server.server_port)
+                        try:
+                            connection.request("POST", "/nh/_nh-local/api/settings/upstream",
+                                               json.dumps({"cookie": cookie, "user_agent": "Fixture Browser"}), with_headers)
+                            response = connection.getresponse()
+                            return response.status, response.read()
+                        finally:
+                            connection.close()
+
+                    origin = f"http://127.0.0.1:{server.server_port}"
+                    self.assertEqual(update("http://untrusted.test", "synthetic=1")[0], 403)
+                    self.assertEqual(update(origin, "bad=1\r\nOther: value")[0], 400)
+                    self.assertEqual(library._upstream_headers(include_cookie=True), {"Cookie": "old=1"})
+                    self.assertEqual(update(origin, "synthetic=1"), (200, b'{"ok": true}'))
+                    self.assertEqual(library._upstream_headers(include_cookie=True),
+                                     {"User-Agent": "Fixture Browser", "Cookie": "synthetic=1"})
+                    self.assertEqual(manager.upstream_auth,
+                                     {"NH_COOKIE": "synthetic=1", "NH_USER_AGENT": "Fixture Browser"})
+                    library.update_upstream_auth({"cookie": "synthetic=2"})
+                    self.assertEqual(library._upstream_headers(include_cookie=False), {"User-Agent": "Fixture Browser"})
+                    self.assertEqual(manager.upstream_auth["NH_COOKIE"], "synthetic=2")
+                finally:
+                    server.shutdown()
+                    worker.join()
 
     def test_upstream_directory_uses_api_sort_keys_and_metadata(self):
         with tempfile.TemporaryDirectory() as tmp:

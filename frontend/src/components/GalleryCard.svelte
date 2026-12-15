@@ -19,7 +19,8 @@
 </script>
 
 <article class:selected data-gallery-id={item.id} data-selected={selected}>
-  <a class="gallery-link" href={withBase(galleryUrl(item.id))} draggable="false" title={item.title}>
+  <a class="gallery-link" href={withBase(galleryUrl(item.id))} target={selecting ? '_blank' : undefined} rel={selecting ? 'noopener' : undefined}
+    draggable="false" title={item.title}>
     <div class="artwork">
       <Cover src={item.thumbnail} fallback={status.downloaded ? '/catalog-thumbnail/' + item.id : ''} />
       <div class="labels">
@@ -61,6 +62,8 @@
   article.selected { border-color: var(--brand); outline: 2px solid var(--brand); outline-offset: 1px; }
   .gallery-link { display: block; flex: 1; border-radius: inherit; touch-action: pan-y pinch-zoom; }
   .artwork { position: relative; aspect-ratio: 5 / 7; overflow: hidden; border-radius: calc(var(--radius-lg) - 1px) calc(var(--radius-lg) - 1px) 0 0; }
+  .artwork :global(img) { transition: transform 240ms ease-out; }
+  article:hover .artwork :global(img) { transform: scale(1.025); }
   .name { display: block; overflow-wrap: anywhere; margin: 9px 10px 0; min-height: 2.7em; color: var(--ink); font-weight: 650; line-height: 1.35; font-size: var(--text-sm); }
   .labels { position: absolute; bottom: 7px; left: 7px; max-width: calc(100% - 14px); }
   .card-meta { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: var(--space-1); padding: 2px 7px 5px 10px; }

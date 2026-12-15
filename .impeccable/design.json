@@ -7,7 +7,7 @@
       "background": {
         "role": "neutral",
         "displayName": "Ink Navy",
-        "canonical": "#0c1522",
+        "canonical": "#10101b",
         "tonalRamp": [
           "oklch(15% 0.010 257.5)",
           "oklch(26% 0.019 257.5)",
@@ -22,7 +22,7 @@
       "rail": {
         "role": "neutral",
         "displayName": "Rail Navy",
-        "canonical": "#101c2b",
+        "canonical": "#151522",
         "tonalRamp": [
           "oklch(15% 0.012 254.5)",
           "oklch(26% 0.022 254.5)",
@@ -37,7 +37,7 @@
       "surface": {
         "role": "neutral",
         "displayName": "Surface Navy",
-        "canonical": "#142235",
+        "canonical": "#1c1d30",
         "tonalRamp": [
           "oklch(15% 0.014 256.3)",
           "oklch(26% 0.026 256.3)",
@@ -52,7 +52,7 @@
       "raised": {
         "role": "neutral",
         "displayName": "Raised Navy",
-        "canonical": "#1b2c41",
+        "canonical": "#262940",
         "tonalRamp": [
           "oklch(15% 0.016 254.3)",
           "oklch(26% 0.029 254.3)",
@@ -67,7 +67,7 @@
       "hover": {
         "role": "neutral",
         "displayName": "Hover Navy",
-        "canonical": "#22364e",
+        "canonical": "#303450",
         "tonalRamp": [
           "oklch(15% 0.018 253.7)",
           "oklch(26% 0.032 253.7)",
@@ -82,7 +82,7 @@
       "ink": {
         "role": "neutral",
         "displayName": "Ink",
-        "canonical": "#edf3fa",
+        "canonical": "#f0efff",
         "tonalRamp": [
           "oklch(15% 0.004 252.1)",
           "oklch(26% 0.007 252.1)",
@@ -97,7 +97,7 @@
       "muted": {
         "role": "neutral",
         "displayName": "Muted Text",
-        "canonical": "#a9bbcf",
+        "canonical": "#b4b7d4",
         "tonalRamp": [
           "oklch(15% 0.012 251.0)",
           "oklch(26% 0.022 251.0)",
@@ -112,7 +112,7 @@
       "quiet": {
         "role": "neutral",
         "displayName": "Quiet Text",
-        "canonical": "#91a5be",
+        "canonical": "#a1a4c5",
         "tonalRamp": [
           "oklch(15% 0.015 254.1)",
           "oklch(26% 0.027 254.1)",
@@ -127,7 +127,7 @@
       "line": {
         "role": "neutral",
         "displayName": "Border",
-        "canonical": "#2b3c52",
+        "canonical": "#333553",
         "tonalRamp": [
           "oklch(15% 0.016 255.2)",
           "oklch(26% 0.029 255.2)",
@@ -141,8 +141,8 @@
       },
       "brand": {
         "role": "primary",
-        "displayName": "Cyan",
-        "canonical": "#59c9f5",
+        "displayName": "Mint",
+        "canonical": "#66e4ce",
         "tonalRamp": [
           "oklch(15% 0.042 227.2)",
           "oklch(26% 0.076 227.2)",
@@ -156,8 +156,8 @@
       },
       "brand-ink": {
         "role": "primary",
-        "displayName": "Cyan Foreground",
-        "canonical": "#092131",
+        "displayName": "Mint Foreground",
+        "canonical": "#072723",
         "tonalRamp": [
           "oklch(15% 0.015 241.1)",
           "oklch(26% 0.027 241.1)",
@@ -171,8 +171,8 @@
       },
       "brand-surface": {
         "role": "primary",
-        "displayName": "Cyan Tint",
-        "canonical": "#15354a",
+        "displayName": "Mint Tint",
+        "canonical": "#1c3b3e",
         "tonalRamp": [
           "oklch(15% 0.019 240.2)",
           "oklch(26% 0.034 240.2)",
@@ -290,7 +290,7 @@
       {
         "name": "shadow",
         "value": "0 12px 32px #02081280",
-        "purpose": "Batch menu, modal dialog, and toast."
+        "purpose": "Batch bar, modal dialog, and toast."
       }
     ],
     "motion": [
@@ -306,10 +306,6 @@
         "value": "520px"
       },
       {
-        "name": "two-row search header",
-        "value": "580px"
-      },
-      {
         "name": "stacked gallery detail",
         "value": "590px"
       },
@@ -322,12 +318,8 @@
         "value": "690px"
       },
       {
-        "name": "navigation drawer",
-        "value": "900px"
-      },
-      {
-        "name": "wide gallery tiles",
-        "value": "1700px"
+        "name": "compact header and top navigation",
+        "value": "680px"
       }
     ]
   },
@@ -338,7 +330,7 @@
       "refersTo": "button-default",
       "description": "Use for secondary actions and selection mode.",
       "html": "<button class=\"ds-button ds-default\" type=\"button\">Select galleries</button>",
-      "css": ".ds-button { box-sizing: border-box; display: inline-flex; min-height: 36px; align-items: center; justify-content: center; gap: 8px; padding: 6px 12px; background: var(--surface, #142235); color: var(--ink, #edf3fa); border: 1px solid var(--line, #2b3c52); border-radius: var(--radius, 7px); font: 620 0.8125rem/1.5 var(--font, system-ui, -apple-system, \"Segoe UI\", \"Noto Sans CJK TC\", \"Noto Sans CJK JP\", \"Microsoft JhengHei\", sans-serif); white-space: nowrap; cursor: pointer; transition: background var(--fast, 120ms), border-color var(--fast, 120ms); }\n.ds-button:hover:not(:disabled) { background: var(--hover, #22364e); border-color: var(--quiet, #91a5be); }\n.ds-button:active:not(:disabled) { background: var(--raised, #1b2c41); }\n.ds-button:focus-visible { outline: 2px solid var(--brand, #59c9f5); outline-offset: 3px; }\n.ds-button:disabled { opacity: .5; cursor: default; }\n@media (prefers-reduced-motion: reduce) { .ds-button { transition-duration: 0.01ms; } }"
+      "css": ".ds-button { box-sizing: border-box; display: inline-flex; min-height: 36px; align-items: center; justify-content: center; gap: 8px; padding: 6px 12px; background: var(--surface, #1c1d30); color: var(--ink, #f0efff); border: 1px solid var(--line, #333553); border-radius: var(--radius, 7px); font: 620 0.8125rem/1.5 var(--font, system-ui, -apple-system, \"Segoe UI\", \"Noto Sans CJK TC\", \"Noto Sans CJK JP\", \"Microsoft JhengHei\", sans-serif); white-space: nowrap; cursor: pointer; transition: background var(--fast, 120ms), border-color var(--fast, 120ms); }\n.ds-button:hover:not(:disabled) { background: var(--hover, #303450); border-color: var(--quiet, #a1a4c5); }\n.ds-button:active:not(:disabled) { background: var(--raised, #262940); }\n.ds-button:focus-visible { outline: 2px solid var(--brand, #66e4ce); outline-offset: 3px; }\n.ds-button:disabled { opacity: .5; cursor: default; }\n@media (prefers-reduced-motion: reduce) { .ds-button { transition-duration: 0.01ms; } }"
     },
     {
       "name": "Primary button",
@@ -346,7 +338,7 @@
       "refersTo": "button-primary",
       "description": "Use for the main action, such as opening the reader.",
       "html": "<a class=\"ds-button ds-primary\" href=\"#reader\">Read locally</a>",
-      "css": ".ds-button { box-sizing: border-box; display: inline-flex; min-height: 36px; align-items: center; justify-content: center; gap: 8px; padding: 6px 12px; background: var(--surface, #142235); color: var(--ink, #edf3fa); border: 1px solid var(--line, #2b3c52); border-radius: var(--radius, 7px); font: 620 0.8125rem/1.5 var(--font, system-ui, -apple-system, \"Segoe UI\", \"Noto Sans CJK TC\", \"Noto Sans CJK JP\", \"Microsoft JhengHei\", sans-serif); white-space: nowrap; cursor: pointer; transition: background var(--fast, 120ms), border-color var(--fast, 120ms); }\n.ds-button:hover:not(:disabled) { background: var(--hover, #22364e); border-color: var(--quiet, #91a5be); }\n.ds-button:active:not(:disabled) { background: var(--raised, #1b2c41); }\n.ds-button:focus-visible { outline: 2px solid var(--brand, #59c9f5); outline-offset: 3px; }\n.ds-button:disabled { opacity: .5; cursor: default; }\n@media (prefers-reduced-motion: reduce) { .ds-button { transition-duration: 0.01ms; } }\n\n.ds-button.ds-primary { background: var(--brand, #59c9f5); border-color: var(--brand, #59c9f5); color: var(--brand-ink, #092131); }\n.ds-button.ds-primary:hover:not(:disabled) { background: #85dcff; border-color: #85dcff; }\n.ds-primary { text-decoration: none; }"
+      "css": ".ds-button { box-sizing: border-box; display: inline-flex; min-height: 36px; align-items: center; justify-content: center; gap: 8px; padding: 6px 12px; background: var(--surface, #1c1d30); color: var(--ink, #f0efff); border: 1px solid var(--line, #333553); border-radius: var(--radius, 7px); font: 620 0.8125rem/1.5 var(--font, system-ui, -apple-system, \"Segoe UI\", \"Noto Sans CJK TC\", \"Noto Sans CJK JP\", \"Microsoft JhengHei\", sans-serif); white-space: nowrap; cursor: pointer; transition: background var(--fast, 120ms), border-color var(--fast, 120ms); }\n.ds-button:hover:not(:disabled) { background: var(--hover, #303450); border-color: var(--quiet, #a1a4c5); }\n.ds-button:active:not(:disabled) { background: var(--raised, #262940); }\n.ds-button:focus-visible { outline: 2px solid var(--brand, #66e4ce); outline-offset: 3px; }\n.ds-button:disabled { opacity: .5; cursor: default; }\n@media (prefers-reduced-motion: reduce) { .ds-button { transition-duration: 0.01ms; } }\n\n.ds-button.ds-primary { background: var(--brand, #66e4ce); border-color: var(--brand, #66e4ce); color: var(--brand-ink, #072723); }\n.ds-button.ds-primary:hover:not(:disabled) { background: #a2f5e5; border-color: #a2f5e5; }\n.ds-primary { text-decoration: none; }"
     },
     {
       "name": "Danger button",
@@ -354,7 +346,7 @@
       "refersTo": "button-danger",
       "description": "Use to confirm a destructive action.",
       "html": "<button class=\"ds-button ds-danger\" type=\"button\">Delete gallery</button>",
-      "css": ".ds-button { box-sizing: border-box; display: inline-flex; min-height: 36px; align-items: center; justify-content: center; gap: 8px; padding: 6px 12px; background: var(--surface, #142235); color: var(--ink, #edf3fa); border: 1px solid var(--line, #2b3c52); border-radius: var(--radius, 7px); font: 620 0.8125rem/1.5 var(--font, system-ui, -apple-system, \"Segoe UI\", \"Noto Sans CJK TC\", \"Noto Sans CJK JP\", \"Microsoft JhengHei\", sans-serif); white-space: nowrap; cursor: pointer; transition: background var(--fast, 120ms), border-color var(--fast, 120ms); }\n.ds-button:hover:not(:disabled) { background: var(--hover, #22364e); border-color: var(--quiet, #91a5be); }\n.ds-button:active:not(:disabled) { background: var(--raised, #1b2c41); }\n.ds-button:focus-visible { outline: 2px solid var(--brand, #59c9f5); outline-offset: 3px; }\n.ds-button:disabled { opacity: .5; cursor: default; }\n@media (prefers-reduced-motion: reduce) { .ds-button { transition-duration: 0.01ms; } }\n\n.ds-button.ds-danger { background: var(--danger-surface, #432631); color: var(--danger, #ff9aa5); border-color: #78434f; }\n.ds-button.ds-danger:hover:not(:disabled) { background: #55303d; border-color: var(--danger, #ff9aa5); }"
+      "css": ".ds-button { box-sizing: border-box; display: inline-flex; min-height: 36px; align-items: center; justify-content: center; gap: 8px; padding: 6px 12px; background: var(--surface, #1c1d30); color: var(--ink, #f0efff); border: 1px solid var(--line, #333553); border-radius: var(--radius, 7px); font: 620 0.8125rem/1.5 var(--font, system-ui, -apple-system, \"Segoe UI\", \"Noto Sans CJK TC\", \"Noto Sans CJK JP\", \"Microsoft JhengHei\", sans-serif); white-space: nowrap; cursor: pointer; transition: background var(--fast, 120ms), border-color var(--fast, 120ms); }\n.ds-button:hover:not(:disabled) { background: var(--hover, #303450); border-color: var(--quiet, #a1a4c5); }\n.ds-button:active:not(:disabled) { background: var(--raised, #262940); }\n.ds-button:focus-visible { outline: 2px solid var(--brand, #66e4ce); outline-offset: 3px; }\n.ds-button:disabled { opacity: .5; cursor: default; }\n@media (prefers-reduced-motion: reduce) { .ds-button { transition-duration: 0.01ms; } }\n\n.ds-button.ds-danger { background: var(--danger-surface, #432631); color: var(--danger, #ff9aa5); border-color: #78434f; }\n.ds-button.ds-danger:hover:not(:disabled) { background: #55303d; border-color: var(--danger, #ff9aa5); }"
     },
     {
       "name": "Ghost button",
@@ -362,7 +354,7 @@
       "refersTo": "button-ghost",
       "description": "Use for batch-menu entries.",
       "html": "<button class=\"ds-button ds-ghost\" type=\"button\">Clear selection</button>",
-      "css": ".ds-button { box-sizing: border-box; display: inline-flex; min-height: 36px; align-items: center; justify-content: center; gap: 8px; padding: 6px 12px; background: var(--surface, #142235); color: var(--ink, #edf3fa); border: 1px solid var(--line, #2b3c52); border-radius: var(--radius, 7px); font: 620 0.8125rem/1.5 var(--font, system-ui, -apple-system, \"Segoe UI\", \"Noto Sans CJK TC\", \"Noto Sans CJK JP\", \"Microsoft JhengHei\", sans-serif); white-space: nowrap; cursor: pointer; transition: background var(--fast, 120ms), border-color var(--fast, 120ms); }\n.ds-button:hover:not(:disabled) { background: var(--hover, #22364e); border-color: var(--quiet, #91a5be); }\n.ds-button:active:not(:disabled) { background: var(--raised, #1b2c41); }\n.ds-button:focus-visible { outline: 2px solid var(--brand, #59c9f5); outline-offset: 3px; }\n.ds-button:disabled { opacity: .5; cursor: default; }\n@media (prefers-reduced-motion: reduce) { .ds-button { transition-duration: 0.01ms; } }\n\n.ds-button.ds-ghost { background: transparent; border-color: transparent; }\n.ds-button.ds-ghost:hover:not(:disabled) { background: var(--hover, #22364e); border-color: var(--quiet, #91a5be); }\n.ds-button.ds-ghost:active:not(:disabled) { background: var(--raised, #1b2c41); }"
+      "css": ".ds-button { box-sizing: border-box; display: inline-flex; min-height: 36px; align-items: center; justify-content: center; gap: 8px; padding: 6px 12px; background: var(--surface, #1c1d30); color: var(--ink, #f0efff); border: 1px solid var(--line, #333553); border-radius: var(--radius, 7px); font: 620 0.8125rem/1.5 var(--font, system-ui, -apple-system, \"Segoe UI\", \"Noto Sans CJK TC\", \"Noto Sans CJK JP\", \"Microsoft JhengHei\", sans-serif); white-space: nowrap; cursor: pointer; transition: background var(--fast, 120ms), border-color var(--fast, 120ms); }\n.ds-button:hover:not(:disabled) { background: var(--hover, #303450); border-color: var(--quiet, #a1a4c5); }\n.ds-button:active:not(:disabled) { background: var(--raised, #262940); }\n.ds-button:focus-visible { outline: 2px solid var(--brand, #66e4ce); outline-offset: 3px; }\n.ds-button:disabled { opacity: .5; cursor: default; }\n@media (prefers-reduced-motion: reduce) { .ds-button { transition-duration: 0.01ms; } }\n\n.ds-button.ds-ghost { background: transparent; border-color: transparent; }\n.ds-button.ds-ghost:hover:not(:disabled) { background: var(--hover, #303450); border-color: var(--quiet, #a1a4c5); }\n.ds-button.ds-ghost:active:not(:disabled) { background: var(--raised, #262940); }"
     },
     {
       "name": "Text field",
@@ -370,7 +362,7 @@
       "refersTo": "field",
       "description": "Use for search and form inputs.",
       "html": "<input class=\"ds-field\" type=\"search\" aria-label=\"Find a classification\" placeholder=\"Filter by name\">",
-      "css": ".ds-field { box-sizing: border-box; min-height: 36px; min-width: 0; max-width: 100%; padding: 6px 10px; background: var(--surface, #142235); color: var(--ink, #edf3fa); border: 1px solid var(--line, #2b3c52); border-radius: var(--radius, 7px); font: 400 0.8125rem/1.5 var(--font, system-ui, -apple-system, \"Segoe UI\", \"Noto Sans CJK TC\", \"Noto Sans CJK JP\", \"Microsoft JhengHei\", sans-serif); }\n.ds-field:hover { border-color: var(--quiet, #91a5be); }\n.ds-field:focus-visible { outline: 2px solid var(--brand, #59c9f5); outline-offset: 3px; }\n.ds-field::placeholder { color: var(--quiet, #91a5be); }\n.ds-field:disabled { opacity: .55; }"
+      "css": ".ds-field { box-sizing: border-box; min-height: 36px; min-width: 0; max-width: 100%; padding: 6px 10px; background: var(--surface, #1c1d30); color: var(--ink, #f0efff); border: 1px solid var(--line, #333553); border-radius: var(--radius, 7px); font: 400 0.8125rem/1.5 var(--font, system-ui, -apple-system, \"Segoe UI\", \"Noto Sans CJK TC\", \"Noto Sans CJK JP\", \"Microsoft JhengHei\", sans-serif); }\n.ds-field:hover { border-color: var(--quiet, #a1a4c5); }\n.ds-field:focus-visible { outline: 2px solid var(--brand, #66e4ce); outline-offset: 3px; }\n.ds-field::placeholder { color: var(--quiet, #a1a4c5); }\n.ds-field:disabled { opacity: .55; }"
     },
     {
       "name": "Navigation items",
@@ -378,7 +370,7 @@
       "refersTo": "navigation-active",
       "description": "Use icon and label pairs for library sources and classifications.",
       "html": "<nav class=\"ds-nav\" aria-label=\"Library navigation\">\n  <a class=\"ds-link\" href=\"#discover\" aria-current=\"page\"><svg aria-hidden=\"true\" width=\"17\" height=\"17\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm4 6-2.5 5.5L8 16l2.5-5.5L16 8Z\"/></svg> Discover</a>\n  <a class=\"ds-link\" href=\"#downloads\"><svg aria-hidden=\"true\" width=\"17\" height=\"17\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z\"/></svg> Downloads</a>\n</nav>",
-      "css": ".ds-nav { display: grid; gap: 3px; width: min(203px, 100%); padding: 8px; box-sizing: border-box; background: var(--rail, #101c2b); }\n.ds-link { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 6px 10px; box-sizing: border-box; color: var(--muted, #a9bbcf); border-radius: var(--radius, 7px); font: 610 0.8125rem/1.5 var(--font, system-ui, -apple-system, \"Segoe UI\", \"Noto Sans CJK TC\", \"Noto Sans CJK JP\", \"Microsoft JhengHei\", sans-serif); text-decoration: none; }\n.ds-link:hover { background: var(--surface, #142235); color: var(--ink, #edf3fa); }\n.ds-link:focus-visible { outline: 2px solid var(--brand, #59c9f5); outline-offset: 3px; }\n.ds-link[aria-current=\"page\"], .ds-link:active { background: var(--brand-surface, #15354a); color: var(--brand, #59c9f5); }"
+      "css": ".ds-nav { display: grid; gap: 3px; width: min(203px, 100%); padding: 8px; box-sizing: border-box; background: var(--rail, #151522); }\n.ds-link { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 6px 10px; box-sizing: border-box; color: var(--muted, #b4b7d4); border-radius: var(--radius, 7px); font: 610 0.8125rem/1.5 var(--font, system-ui, -apple-system, \"Segoe UI\", \"Noto Sans CJK TC\", \"Noto Sans CJK JP\", \"Microsoft JhengHei\", sans-serif); text-decoration: none; }\n.ds-link:hover { background: var(--surface, #1c1d30); color: var(--ink, #f0efff); }\n.ds-link:focus-visible { outline: 2px solid var(--brand, #66e4ce); outline-offset: 3px; }\n.ds-link[aria-current=\"page\"], .ds-link:active { background: var(--brand-surface, #1c3b3e); color: var(--brand, #66e4ce); }"
     },
     {
       "name": "Badge",
@@ -386,7 +378,7 @@
       "refersTo": "badge",
       "description": "Use for status or content attributes.",
       "html": "<div class=\"ds-badges\"><span class=\"ds-badge\">Queued</span><span class=\"ds-badge ds-violet\">Decensored</span></div>",
-      "css": ".ds-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }\n.ds-badge { display: inline-flex; max-width: 100%; padding: 3px 6px; border-radius: 4px; color: var(--muted, #a9bbcf); background: var(--raised, #1b2c41); font: 660 0.75rem/1.2 var(--font, system-ui, -apple-system, \"Segoe UI\", \"Noto Sans CJK TC\", \"Noto Sans CJK JP\", \"Microsoft JhengHei\", sans-serif); }\n.ds-badge.ds-violet { background: #2c2540; color: var(--violet, #dbc6ff); }"
+      "css": ".ds-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }\n.ds-badge { display: inline-flex; max-width: 100%; padding: 3px 6px; border-radius: 4px; color: var(--muted, #b4b7d4); background: var(--raised, #262940); font: 660 0.75rem/1.2 var(--font, system-ui, -apple-system, \"Segoe UI\", \"Noto Sans CJK TC\", \"Noto Sans CJK JP\", \"Microsoft JhengHei\", sans-serif); }\n.ds-badge.ds-violet { background: #2c2540; color: var(--violet, #dbc6ff); }"
     },
     {
       "name": "Gallery card",
@@ -394,15 +386,15 @@
       "refersTo": "gallery-card",
       "description": "Use for each gallery in the grid. This preview shows the unavailable-cover state.",
       "html": "<article class=\"ds-card\">\n  <a class=\"ds-card-link\" href=\"#moss-atlas\">\n    <span class=\"ds-cover\" role=\"img\" aria-label=\"Cover unavailable\"><svg aria-hidden=\"true\" width=\"25\" height=\"25\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"m2 2 20 20M9 3h10a2 2 0 0 1 2 2v10M3 9v10a2 2 0 0 0 2 2h10m-6-6-6 4m14-6-2-2M8 8h.01\"/></svg></span>\n    <span class=\"ds-title\">Moss Atlas</span>\n  </a>\n  <div class=\"ds-card-meta\"><span>#1000</span><button class=\"ds-button ds-primary ds-icon\" type=\"button\" aria-label=\"Download Moss Atlas\"><svg aria-hidden=\"true\" width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 3v12m-4-4 4 4 4-4M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4\"/></svg></button></div>\n</article>",
-      "css": ".ds-button { box-sizing: border-box; display: inline-flex; min-height: 36px; align-items: center; justify-content: center; gap: 8px; padding: 6px 12px; background: var(--surface, #142235); color: var(--ink, #edf3fa); border: 1px solid var(--line, #2b3c52); border-radius: var(--radius, 7px); font: 620 0.8125rem/1.5 var(--font, system-ui, -apple-system, \"Segoe UI\", \"Noto Sans CJK TC\", \"Noto Sans CJK JP\", \"Microsoft JhengHei\", sans-serif); white-space: nowrap; cursor: pointer; transition: background var(--fast, 120ms), border-color var(--fast, 120ms); }\n.ds-button:hover:not(:disabled) { background: var(--hover, #22364e); border-color: var(--quiet, #91a5be); }\n.ds-button:active:not(:disabled) { background: var(--raised, #1b2c41); }\n.ds-button:focus-visible { outline: 2px solid var(--brand, #59c9f5); outline-offset: 3px; }\n.ds-button:disabled { opacity: .5; cursor: default; }\n@media (prefers-reduced-motion: reduce) { .ds-button { transition-duration: 0.01ms; } }\n\n.ds-card { box-sizing: border-box; width: min(180px, 100%); display: flex; flex-direction: column; color: var(--ink, #edf3fa); background: var(--rail, #101c2b); border: 1px solid var(--line, #2b3c52); border-radius: var(--radius-lg, 12px); font: 400 0.9375rem/1.5 var(--font, system-ui, -apple-system, \"Segoe UI\", \"Noto Sans CJK TC\", \"Noto Sans CJK JP\", \"Microsoft JhengHei\", sans-serif); }\n.ds-card:hover, .ds-card:focus-within { border-color: var(--quiet, #91a5be); }\n.ds-card[data-selected=\"true\"] { border-color: var(--brand, #59c9f5); outline: 2px solid var(--brand, #59c9f5); outline-offset: 1px; }\n.ds-card-link { display: block; flex: 1; color: inherit; text-decoration: none; border-radius: inherit; }\n.ds-card-link:focus-visible { outline: 2px solid var(--brand, #59c9f5); outline-offset: 3px; }\n.ds-cover { display: grid; place-items: center; aspect-ratio: 5 / 7; overflow: hidden; color: var(--quiet, #91a5be); background: var(--raised, #1b2c41); border-radius: calc(var(--radius-lg, 12px) - 1px) calc(var(--radius-lg, 12px) - 1px) 0 0; }\n.ds-title { display: block; min-height: 2.7em; margin: 9px 10px 0; overflow-wrap: anywhere; font: 650 0.8125rem/1.35 var(--font, system-ui, -apple-system, \"Segoe UI\", \"Noto Sans CJK TC\", \"Noto Sans CJK JP\", \"Microsoft JhengHei\", sans-serif); }\n.ds-card-meta { display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 2px 7px 5px 10px; color: var(--muted, #a9bbcf); font-size: 0.75rem; }\n.ds-icon { width: 33px; min-height: 33px; padding-inline: 0; }\n@media (pointer: coarse) { .ds-icon { width: 44px; min-height: 44px; } }\n.ds-card-meta .ds-primary { background: var(--brand, #59c9f5); color: var(--brand-ink, #092131); border-color: var(--brand, #59c9f5); }"
+      "css": ".ds-button { box-sizing: border-box; display: inline-flex; min-height: 36px; align-items: center; justify-content: center; gap: 8px; padding: 6px 12px; background: var(--surface, #1c1d30); color: var(--ink, #f0efff); border: 1px solid var(--line, #333553); border-radius: var(--radius, 7px); font: 620 0.8125rem/1.5 var(--font, system-ui, -apple-system, \"Segoe UI\", \"Noto Sans CJK TC\", \"Noto Sans CJK JP\", \"Microsoft JhengHei\", sans-serif); white-space: nowrap; cursor: pointer; transition: background var(--fast, 120ms), border-color var(--fast, 120ms); }\n.ds-button:hover:not(:disabled) { background: var(--hover, #303450); border-color: var(--quiet, #a1a4c5); }\n.ds-button:active:not(:disabled) { background: var(--raised, #262940); }\n.ds-button:focus-visible { outline: 2px solid var(--brand, #66e4ce); outline-offset: 3px; }\n.ds-button:disabled { opacity: .5; cursor: default; }\n@media (prefers-reduced-motion: reduce) { .ds-button { transition-duration: 0.01ms; } }\n\n.ds-card { box-sizing: border-box; width: min(180px, 100%); display: flex; flex-direction: column; color: var(--ink, #f0efff); background: var(--rail, #151522); border: 1px solid var(--line, #333553); border-radius: var(--radius-lg, 12px); font: 400 0.9375rem/1.5 var(--font, system-ui, -apple-system, \"Segoe UI\", \"Noto Sans CJK TC\", \"Noto Sans CJK JP\", \"Microsoft JhengHei\", sans-serif); }\n.ds-card:hover, .ds-card:focus-within { border-color: var(--quiet, #a1a4c5); }\n.ds-card[data-selected=\"true\"] { border-color: var(--brand, #66e4ce); outline: 2px solid var(--brand, #66e4ce); outline-offset: 1px; }\n.ds-card-link { display: block; flex: 1; color: inherit; text-decoration: none; border-radius: inherit; }\n.ds-card-link:focus-visible { outline: 2px solid var(--brand, #66e4ce); outline-offset: 3px; }\n.ds-cover { display: grid; place-items: center; aspect-ratio: 5 / 7; overflow: hidden; color: var(--quiet, #a1a4c5); background: var(--raised, #262940); border-radius: calc(var(--radius-lg, 12px) - 1px) calc(var(--radius-lg, 12px) - 1px) 0 0; }\n.ds-title { display: block; min-height: 2.7em; margin: 9px 10px 0; overflow-wrap: anywhere; font: 650 0.8125rem/1.35 var(--font, system-ui, -apple-system, \"Segoe UI\", \"Noto Sans CJK TC\", \"Noto Sans CJK JP\", \"Microsoft JhengHei\", sans-serif); }\n.ds-card-meta { display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 2px 7px 5px 10px; color: var(--muted, #b4b7d4); font-size: 0.75rem; }\n.ds-icon { width: 33px; min-height: 33px; padding-inline: 0; }\n@media (pointer: coarse) { .ds-icon { width: 44px; min-height: 44px; } }\n.ds-card-meta .ds-primary { background: var(--brand, #66e4ce); color: var(--brand-ink, #072723); border-color: var(--brand, #66e4ce); }"
     },
     {
-      "name": "Batch menu",
+      "name": "Batch bar",
       "kind": "custom",
       "refersTo": "batch-menu",
       "description": "Use for actions on selected galleries.",
       "html": "<div class=\"ds-menu\" role=\"group\" aria-label=\"Batch actions\">\n  <div class=\"ds-menu-summary\"><strong>5 selected</strong><span>3 downloaded · 2 not downloaded</span></div>\n  <button class=\"ds-button ds-ghost\" type=\"button\"><svg aria-hidden=\"true\" width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 3v12m-4-4 4 4 4-4M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4\"/></svg> Download items (2)</button>\n  <button class=\"ds-button ds-ghost ds-remove\" type=\"button\"><svg aria-hidden=\"true\" width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M3 6h18m-2 0-1 14H6L5 6m4 0V3h6v3m-5 4v7m4-7v7\"/></svg> Delete downloaded (3)</button>\n  <div class=\"ds-menu-clear\"><button class=\"ds-button ds-ghost\" type=\"button\"><svg aria-hidden=\"true\" width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"m6 6 12 12M6 18 18 6\"/></svg> Clear selection</button></div>\n</div>",
-      "css": ".ds-button { box-sizing: border-box; display: inline-flex; min-height: 36px; align-items: center; justify-content: center; gap: 8px; padding: 6px 12px; background: var(--surface, #142235); color: var(--ink, #edf3fa); border: 1px solid var(--line, #2b3c52); border-radius: var(--radius, 7px); font: 620 0.8125rem/1.5 var(--font, system-ui, -apple-system, \"Segoe UI\", \"Noto Sans CJK TC\", \"Noto Sans CJK JP\", \"Microsoft JhengHei\", sans-serif); white-space: nowrap; cursor: pointer; transition: background var(--fast, 120ms), border-color var(--fast, 120ms); }\n.ds-button:hover:not(:disabled) { background: var(--hover, #22364e); border-color: var(--quiet, #91a5be); }\n.ds-button:active:not(:disabled) { background: var(--raised, #1b2c41); }\n.ds-button:focus-visible { outline: 2px solid var(--brand, #59c9f5); outline-offset: 3px; }\n.ds-button:disabled { opacity: .5; cursor: default; }\n@media (prefers-reduced-motion: reduce) { .ds-button { transition-duration: 0.01ms; } }\n\n.ds-button.ds-ghost { background: transparent; border-color: transparent; }\n.ds-button.ds-ghost:hover:not(:disabled) { background: var(--hover, #22364e); border-color: var(--quiet, #91a5be); }\n.ds-button.ds-ghost:active:not(:disabled) { background: var(--raised, #1b2c41); }\n\n.ds-menu { box-sizing: border-box; width: min(264px, 100%); padding: 8px; background: var(--surface, #142235); color: var(--ink, #edf3fa); border: 1px solid var(--line, #2b3c52); border-radius: var(--radius-lg, 12px); box-shadow: var(--shadow, 0 12px 32px #02081280); font: 400 0.9375rem/1.5 var(--font, system-ui, -apple-system, \"Segoe UI\", \"Noto Sans CJK TC\", \"Noto Sans CJK JP\", \"Microsoft JhengHei\", sans-serif); }\n.ds-menu-summary { display: grid; padding: 7px 8px 9px; border-bottom: 1px solid var(--line, #2b3c52); margin-bottom: 4px; }\n.ds-menu-summary span { color: var(--muted, #a9bbcf); font-size: 0.75rem; }\n.ds-menu-clear { border-top: 1px solid var(--line, #2b3c52); margin-top: 4px; padding-top: 4px; }\n.ds-menu .ds-button { width: 100%; justify-content: start; }\n.ds-remove { color: var(--danger, #ff9aa5); }"
+      "css": ".ds-button { box-sizing: border-box; display: inline-flex; min-height: 36px; align-items: center; justify-content: center; gap: 8px; padding: 6px 12px; background: var(--surface, #1c1d30); color: var(--ink, #f0efff); border: 1px solid var(--line, #333553); border-radius: var(--radius, 7px); font: 620 0.8125rem/1.5 var(--font, system-ui, -apple-system, \"Segoe UI\", \"Noto Sans CJK TC\", \"Noto Sans CJK JP\", \"Microsoft JhengHei\", sans-serif); white-space: nowrap; cursor: pointer; transition: background var(--fast, 120ms), border-color var(--fast, 120ms); }\n.ds-button:hover:not(:disabled) { background: var(--hover, #303450); border-color: var(--quiet, #a1a4c5); }\n.ds-button:active:not(:disabled) { background: var(--raised, #262940); }\n.ds-button:focus-visible { outline: 2px solid var(--brand, #66e4ce); outline-offset: 3px; }\n.ds-button:disabled { opacity: .5; cursor: default; }\n@media (prefers-reduced-motion: reduce) { .ds-button { transition-duration: 0.01ms; } }\n\n.ds-button.ds-ghost { background: transparent; border-color: transparent; }\n.ds-button.ds-ghost:hover:not(:disabled) { background: var(--hover, #303450); border-color: var(--quiet, #a1a4c5); }\n.ds-button.ds-ghost:active:not(:disabled) { background: var(--raised, #262940); }\n\n.ds-menu { box-sizing: border-box; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; width: 100%; padding: 8px; background: var(--surface, #1c1d30); color: var(--ink, #f0efff); border: 1px solid var(--line, #333553); border-radius: var(--radius-lg, 12px); box-shadow: var(--shadow, 0 12px 32px #02081280); font: 400 0.9375rem/1.5 var(--font, system-ui, -apple-system, \"Segoe UI\", \"Noto Sans CJK TC\", \"Noto Sans CJK JP\", \"Microsoft JhengHei\", sans-serif); }\n.ds-menu-summary { display: grid; padding: 7px 8px 9px;  }\n.ds-menu-summary span { color: var(--muted, #b4b7d4); font-size: 0.75rem; }\n.ds-menu-clear { border-top: 1px solid var(--line, #333553); margin-top: 4px; padding-top: 4px; }\n.ds-menu .ds-button { justify-content: start; }\n.ds-remove { color: var(--danger, #ff9aa5); }"
     },
     {
       "name": "Delete dialog",
@@ -410,15 +402,15 @@
       "refersTo": "delete-dialog",
       "description": "Use to confirm removal of downloaded galleries.",
       "html": "<dialog open class=\"ds-dialog\" aria-labelledby=\"ds-delete-heading\">\n  <div class=\"ds-dialog-body\">\n    <span class=\"ds-danger-icon\"><svg aria-hidden=\"true\" width=\"22\" height=\"22\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M3 6h18m-2 0-1 14H6L5 6m4 0V3h6v3m-5 4v7m4-7v7\"/></svg></span>\n    <h2 id=\"ds-delete-heading\">Delete 1 gallery?</h2>\n    <p>The downloaded CBZ archive and local cache will be removed.</p>\n    <div class=\"ds-actions\">\n      <button class=\"ds-button\" type=\"button\">Cancel</button>\n      <button class=\"ds-button ds-danger\" type=\"button\">Delete gallery</button>\n    </div>\n  </div>\n</dialog>",
-      "css": ".ds-button { box-sizing: border-box; display: inline-flex; min-height: 36px; align-items: center; justify-content: center; gap: 8px; padding: 6px 12px; background: var(--surface, #142235); color: var(--ink, #edf3fa); border: 1px solid var(--line, #2b3c52); border-radius: var(--radius, 7px); font: 620 0.8125rem/1.5 var(--font, system-ui, -apple-system, \"Segoe UI\", \"Noto Sans CJK TC\", \"Noto Sans CJK JP\", \"Microsoft JhengHei\", sans-serif); white-space: nowrap; cursor: pointer; transition: background var(--fast, 120ms), border-color var(--fast, 120ms); }\n.ds-button:hover:not(:disabled) { background: var(--hover, #22364e); border-color: var(--quiet, #91a5be); }\n.ds-button:active:not(:disabled) { background: var(--raised, #1b2c41); }\n.ds-button:focus-visible { outline: 2px solid var(--brand, #59c9f5); outline-offset: 3px; }\n.ds-button:disabled { opacity: .5; cursor: default; }\n@media (prefers-reduced-motion: reduce) { .ds-button { transition-duration: 0.01ms; } }\n\n.ds-button.ds-danger { background: var(--danger-surface, #432631); color: var(--danger, #ff9aa5); border-color: #78434f; }\n.ds-button.ds-danger:hover:not(:disabled) { background: #55303d; border-color: var(--danger, #ff9aa5); }\n\n.ds-dialog { position: static; box-sizing: border-box; width: min(430px, 100%); padding: 0; margin: 0; color: var(--ink, #edf3fa); background: var(--surface, #142235); border: 1px solid var(--line, #2b3c52); border-radius: var(--radius-lg, 12px); box-shadow: var(--shadow, 0 12px 32px #02081280); font: 400 0.9375rem/1.5 var(--font, system-ui, -apple-system, \"Segoe UI\", \"Noto Sans CJK TC\", \"Noto Sans CJK JP\", \"Microsoft JhengHei\", sans-serif); }\n.ds-dialog-body { display: grid; gap: 12px; padding: 24px; overflow-wrap: anywhere; }\n.ds-danger-icon { color: var(--danger, #ff9aa5); }\n.ds-dialog h2 { margin: 0; font-size: 1.125rem; line-height: 1.25; letter-spacing: -.018em; }\n.ds-dialog p { margin: 0; color: var(--muted, #a9bbcf); }\n.ds-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 8px; }"
+      "css": ".ds-button { box-sizing: border-box; display: inline-flex; min-height: 36px; align-items: center; justify-content: center; gap: 8px; padding: 6px 12px; background: var(--surface, #1c1d30); color: var(--ink, #f0efff); border: 1px solid var(--line, #333553); border-radius: var(--radius, 7px); font: 620 0.8125rem/1.5 var(--font, system-ui, -apple-system, \"Segoe UI\", \"Noto Sans CJK TC\", \"Noto Sans CJK JP\", \"Microsoft JhengHei\", sans-serif); white-space: nowrap; cursor: pointer; transition: background var(--fast, 120ms), border-color var(--fast, 120ms); }\n.ds-button:hover:not(:disabled) { background: var(--hover, #303450); border-color: var(--quiet, #a1a4c5); }\n.ds-button:active:not(:disabled) { background: var(--raised, #262940); }\n.ds-button:focus-visible { outline: 2px solid var(--brand, #66e4ce); outline-offset: 3px; }\n.ds-button:disabled { opacity: .5; cursor: default; }\n@media (prefers-reduced-motion: reduce) { .ds-button { transition-duration: 0.01ms; } }\n\n.ds-button.ds-danger { background: var(--danger-surface, #432631); color: var(--danger, #ff9aa5); border-color: #78434f; }\n.ds-button.ds-danger:hover:not(:disabled) { background: #55303d; border-color: var(--danger, #ff9aa5); }\n\n.ds-dialog { position: static; box-sizing: border-box; width: min(430px, 100%); padding: 0; margin: 0; color: var(--ink, #f0efff); background: var(--surface, #1c1d30); border: 1px solid var(--line, #333553); border-radius: var(--radius-lg, 12px); box-shadow: var(--shadow, 0 12px 32px #02081280); font: 400 0.9375rem/1.5 var(--font, system-ui, -apple-system, \"Segoe UI\", \"Noto Sans CJK TC\", \"Noto Sans CJK JP\", \"Microsoft JhengHei\", sans-serif); }\n.ds-dialog-body { display: grid; gap: 12px; padding: 24px; overflow-wrap: anywhere; }\n.ds-danger-icon { color: var(--danger, #ff9aa5); }\n.ds-dialog h2 { margin: 0; font-size: 1.125rem; line-height: 1.25; letter-spacing: -.018em; }\n.ds-dialog p { margin: 0; color: var(--muted, #b4b7d4); }\n.ds-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 8px; }"
     }
   ],
   "narrative": {
     "northStar": "The Gallery Grid",
-    "overview": "The gallery grid is the working surface. Covers, titles, and actions follow the same order on every card so people can scan rows and act on selected galleries. The dark navy chrome and compact controls leave most of the viewport for the collection.\n\nThe interface uses English labels and pairs the official nhentai logo with the NH Library wordmark. An optional `logo.png` overrides the default. Production covers and pages come from the upstream catalog or local library. The synthetic artwork in review captures comes from `tests/e2e/spa_fixture.py` and is used only in that fixture.",
+    "overview": "The gallery grid is the working surface. Covers, titles, and actions follow the same order on every card so people can scan rows and act on selected galleries. The dark violet chrome and compact controls leave most of the viewport for the collection.\n\nThe interface uses English labels and pairs the official nhentai logo with the NH Library wordmark. An optional `logo.png` overrides the default. Production covers and pages come from the upstream catalog or local library. The synthetic artwork in review captures comes from `tests/e2e/spa_fixture.py` and is used only in that fixture.",
     "keyCharacteristics": [
       "The top bar keeps search and queue access together.",
-      "The navigation rail groups sources and classifications.",
+      "The top navigation groups sources and keeps classifications in a dropdown.",
       "Selection and download states use symbols or text alongside color."
     ],
     "rules": [],

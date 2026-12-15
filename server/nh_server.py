@@ -216,6 +216,7 @@ class DownloadManager:
         self.project_root = project_root
         self.script_path = script_path or project_root / "nh2_requireCfToken.sh"
         self.env = dict(env or os.environ)
+        self.upstream_auth: dict[str, str] = {}
         self.env.setdefault("NH_FOLDER_PATH", str(Path.home() / "nh"))
         self.env.setdefault("NH_MAX_RETRY", "20")
         self.env.setdefault("NH_MEDIA_SERVER_LIST", "1 2 3 4 5 6 7 8 9")
@@ -490,7 +491,7 @@ class DownloadManager:
         with subprocess.Popen(
             command,
             cwd=self.project_root,
-            env=self.env,
+            env={**self.env, **self.upstream_auth},
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -1056,22 +1057,37 @@ class LocalLibrary:
         self.cache.write_html(cache_path, source)
         return source, False
 
-    def _upstream_headers(self, *, include_cookie: bool) -> dict[str, str]:
+    def update_upstream_auth(self, payload: dict[str, object]) -> None:
+        changes = {}
+        for field, key in (("cookie", "NH_COOKIE"), ("user_agent", "NH_USER_AGENT")):
+            value = payload.get(field, "")
+            if not isinstance(value, str):
+                raise UpstreamHeaderError("Cookie and User-Agent must be text.")
+            if value.strip(" "):
+                changes[key] = value.strip(" ")
+        if not changes:
+            raise UpstreamHeaderError("Enter a Cookie or User-Agent to update.")
+        with self.manager.lock:
+            updated = {**self.manager.upstream_auth, **changes}
+            self._upstream_headers(include_cookie=True, credentials=updated)
+            self.manager.upstream_auth = updated
+
+    def _upstream_headers(self, *, include_cookie: bool, credentials: dict[str, str] | None = None) -> dict[str, str]:
         fields = [("User-Agent", "auth.user_agent", "NH_USER_AGENT")]
         if include_cookie:
             fields.append(("Cookie", "auth.cookie", "NH_COOKIE"))
+        overrides = self.manager.upstream_auth if credentials is None else credentials
         headers = {}
         for header, setting, env_key in fields:
-            value = self.env.get(env_key)
+            value = overrides.get(env_key, self.env.get(env_key))
             if not value:
                 continue
-            try:
-                value.encode("latin-1")
-            except UnicodeEncodeError as exc:
+            invalid = re.search(r"[^\x20-\x7e\x80-\xff]", value)
+            if invalid:
                 raise UpstreamHeaderError(
-                    f"{setting} ({env_key}) contains U+{ord(value[exc.start]):04X} "
-                    f"at character {exc.start + 1}. Copy the complete {header} header from the browser."
-                ) from None
+                    f"{setting} ({env_key}) contains U+{ord(invalid[0]):04X} "
+                    f"at character {invalid.start() + 1}. Copy the complete {header} header from the browser."
+                )
             headers[header] = value
         return headers
 
@@ -1642,7 +1658,9 @@ def make_library_handler(
             if path is None:
                 self._send_json({"error": "not found"}, status=HTTPStatus.NOT_FOUND)
                 return
+            auth_update = path == f"{LOCAL_API_PREFIX}/settings/upstream"
             if path not in {
+                f"{LOCAL_API_PREFIX}/settings/upstream",
                 f"{LOCAL_API_PREFIX}/download",
                 f"{LOCAL_API_PREFIX}/galleries/status",
                 f"{LOCAL_API_PREFIX}/taxonomies/counts",
@@ -1651,10 +1669,12 @@ def make_library_handler(
             }:
                 self._send_json({"error": "not found"}, status=HTTPStatus.NOT_FOUND)
                 return
-            if path.startswith(f"{LOCAL_API_PREFIX}/batch/") and (
+            if (auth_update or path.startswith(f"{LOCAL_API_PREFIX}/batch/")) and (
                 self.headers.get("Sec-Fetch-Site") in {"cross-site", "same-site"}
                 or self.headers.get_content_type() != "application/json"
-                or (self.headers.get("Origin") and urlparse(self.headers["Origin"]).netloc != self.headers.get("Host"))
+                or (auth_update and not self.headers.get("Origin"))
+                or (self.headers.get("Origin") and
+                    self.headers["Origin"] not in {f'{scheme}://{self.headers.get("Host")}' for scheme in ("http", "https")})
             ):
                 self._send_json({"error": "same-origin JSON required"}, status=HTTPStatus.FORBIDDEN)
                 return
@@ -1662,6 +1682,14 @@ def make_library_handler(
                 payload = self._read_json()
             except ValueError as exc:
                 self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                return
+            if auth_update:
+                try:
+                    library.update_upstream_auth(payload)
+                except UpstreamHeaderError as exc:
+                    self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                    return
+                self._send_json({"ok": True})
                 return
             if path.startswith(f"{LOCAL_API_PREFIX}/batch/"):
                 ids = payload.get("ids")

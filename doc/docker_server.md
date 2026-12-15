@@ -16,6 +16,10 @@ chmod 600 config.yaml
 原站成功請求中的完整 `Cookie` 和 `User-Agent` 值。標頭預覽可能用 `…` 縮寫長字串。
 將完整值存回 YAML 後，以 `docker compose up -d --force-recreate nh-server` 重新掛載設定。
 
+服務執行時，可在 Settings 的 **Upstream connection** 更新 Cookie 或 User-Agent。
+空白欄位沿用目前的值。儲存後會套用到新的上游請求與下載工作。表單更新只存於伺服器
+程序記憶體，重啟會載回 YAML 或環境變數設定。
+
 設定優先序為：命令列或既有 `NH_*` 環境變數、YAML、程式預設。若沒有 YAML auth，程式仍會讀取專案根目錄的
 `cookie.sh`，因此原本的直接執行方式不會失效。
 

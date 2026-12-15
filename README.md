@@ -96,11 +96,12 @@ correction applies if a concept has no literal match. The SQLite catalog returns
 setting is saved per deployment path. **Random downloads** draws five galleries
 by default and lets you choose a new count before shuffling.
 
-Drag across cards with the left mouse button to select every intersecting
-gallery. The menu shows eligible downloads and deletions. You can also use
-**Select galleries** and the card selection controls with a keyboard or touch.
-Batch deletion asks for one confirmation. The **Queue** page shows running,
-queued, and recent jobs.
+Press **S** or choose **Select galleries** to enter selection mode. Drag across
+cards or use their checkboxes. The batch bar shows which downloads and
+deletions are available. Gallery links open in a new tab while selection is
+active. Press **S** or **Esc** to return to normal browsing.
+Local artist and group directories expose each name in a pipe-separated alias
+as a browse link.
 
 Existing URLs, including `/downloads/g/{id}/[page/]`, remain usable. The
 Firefox extension and API clients still use port 8765. The new frontend uses

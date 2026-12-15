@@ -25,7 +25,10 @@ PAGE_SIZE = 50
 DEFAULT_RANDOM_LIMIT = 5
 GALLERY = re.compile(r"/g/([0-9]+)/?")
 TAXONOMY = re.compile(r"/(" + "|".join(DIRECTORIES.values()) + r")/([^/]+)/?")
-LANGUAGES = {"lang-cn": "chinese", "lang-en": "english", "lang-ja": "japanese"}
+LANGUAGES = {
+    "lang-cn": "chinese", "lang-gb": "english", "lang-jp": "japanese",
+    "lang-en": "english", "lang-ja": "japanese",
+}
 FLAG = re.compile(r"^[🇨🇳🇹🇼🇬🇧🇯🇵\s]+")
 
 
@@ -110,7 +113,7 @@ class UpstreamListing(HTMLParser):
             gallery_id = gallery[1] if gallery and ("cover" in classes or "gallery" in self.context) else ""
             self.anchor = {
                 "id": gallery_id, "taxonomy": taxonomy.groups() if taxonomy else None,
-                "thumb": "", "alt": "", "text": [], "count": None, "in_count": False,
+                "thumb": "", "alt": "", "text": [], "count": None, "in_count": False, "classes": self.context | classes,
             }
         if self.anchor is not None:
             if tag == "img":
@@ -134,9 +137,9 @@ class UpstreamListing(HTMLParser):
             section = "popular" if self.popular and self.path == "/" else ""
             self.cards.setdefault((section, gallery_id), {
                 "id": gallery_id, "title": FLAG.sub("", title or item["alt"]) or f"Gallery {gallery_id}",
-                "thumbnail": item["thumb"], "languages": [
-                    value for key, value in LANGUAGES.items() if key in self.context
-                ],
+                "thumbnail": item["thumb"], "languages": list(dict.fromkeys(
+                    value for key, value in LANGUAGES.items() if key in item["classes"]
+                )),
                 "section": section,
             })
             self.context = set()
@@ -342,8 +345,17 @@ class CatalogAPI:
         if isinstance(payload, dict):
             payload = next((payload[key] for key in ("result", "results", "galleries", "data")
                             if isinstance(payload.get(key), list)), [])
+        items = payload[:25] if isinstance(payload, list) else []
+        language_ids = {}
+        if any(isinstance(item, dict) and isinstance(item.get("tag_ids"), list) for item in items):
+            try:
+                lookup = self.library.public_api_response("/api/v2/tags/language?sort=popular&page=1")
+                if lookup.status == 200:
+                    language_ids = {tag["id"]: tag["slug"] for tag in json.loads(lookup.data)["result"]}
+            except (OSError, ValueError, RuntimeError, KeyError, TypeError):
+                pass
         cards = {}
-        for item in payload[:25] if isinstance(payload, list) else []:
+        for item in items:
             if not isinstance(item, dict) or not re.fullmatch(r"[0-9]+", str(item.get("id", ""))):
                 continue
             related_id = str(item["id"])
@@ -353,6 +365,9 @@ class CatalogAPI:
             title = item.get("english_title") or title or secondary or f"Gallery {related_id}"
             languages = [str(tag["name"]).lower() for tag in item.get("tags") or []
                          if isinstance(tag, dict) and tag.get("type") == "language" and tag.get("name")]
+            tag_ids = item.get("tag_ids")
+            if isinstance(tag_ids, list):
+                languages.extend(language_ids[tag_id] for tag_id in tag_ids if isinstance(tag_id, int) and tag_id in language_ids)
             thumbnail = cover_url(item.get("thumbnail") or item.get("thumbnail_url") or item.get("cover_url"))
             if not thumbnail and str(item.get("media_id", "")).isdigit():
                 thumbnail = cover_url(f"galleries/{item['media_id']}/thumb.jpg")

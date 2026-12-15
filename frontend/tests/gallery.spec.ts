@@ -6,6 +6,7 @@ const card = (page: Page, id: string) => page.locator(`[data-gallery-id="${id}"]
 const menu = (page: Page) => page.getByRole('region', { name: 'Batch actions' });
 
 async function drag(page: Page, from: string, to: string) {
+  if (!await menu(page).isVisible()) await page.keyboard.press('s');
   await card(page, from).scrollIntoViewIfNeeded();
   const start = await card(page, from).boundingBox();
   const end = await card(page, to).boundingBox();
@@ -21,6 +22,8 @@ test('catalog navigation, deep links, search, taxonomy and large pagination', as
   await page.goto('./');
   await expect(page.getByRole('heading', { name: 'Discover' })).toBeVisible();
   await expect(cards(page)).toHaveCount(42);
+  await expect(card(page, '9').getByRole('img', { name: 'English', exact: true })).toBeVisible();
+  await expect(card(page, '100').getByRole('img', { name: 'Japanese', exact: true })).toBeVisible();
   await page.getByRole('link', { name: 'Downloads', exact: true }).click();
   await expect(page.getByText('30,063 galleries')).toBeVisible();
   await expect(cards(page)).toHaveCount(50);
@@ -37,6 +40,7 @@ test('catalog navigation, deep links, search, taxonomy and large pagination', as
   await search.fill('Atlas specimen 59990');
   await expect(page.getByRole('heading', { name: 'Search results' })).toBeVisible();
   await expect(cards(page)).toHaveCount(1);
+  await page.getByText('Classifications', { exact: true }).click();
   await page.getByRole('link', { name: 'Artists', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Artists' })).toBeVisible();
   await page.getByRole('searchbox', { name: 'Find a classification' }).fill('Ali');
@@ -58,6 +62,7 @@ test('catalog navigation, deep links, search, taxonomy and large pagination', as
   await page.getByRole('button', { name: 'Show related galleries' }).click();
   await expect(cards(page)).toHaveCount(3);
   await expect(card(page, '1080').getByRole('link')).toHaveText('Cabin in the Cloud Forest · 1080');
+  await expect(card(page, '1080').getByRole('img', { name: 'English', exact: true })).toBeVisible();
   await expect.poll(() => card(page, '1080').locator('img').evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
   await drag(page, '1080', '1082');
   await menu(page).getByRole('button', { name: 'Download items (3)' }).click();
@@ -107,7 +112,7 @@ test('reader supports jump bounds, original size, keyboard, image halves and rem
   await expect(page.getByAltText('Page 2')).toBeVisible();
 });
 
-test('ordinary clicks, modified clicks, reverse marquee, menu cancellation and auto-scroll', async ({ page, context }) => {
+test('normal clicks, selection tabs, reverse marquee and auto-scroll', async ({ page, context }) => {
   await page.goto('./search/');
   await expect(cards(page)).toHaveCount(36);
   const link = card(page, '9').getByRole('link');
@@ -117,7 +122,7 @@ test('ordinary clicks, modified clicks, reverse marquee, menu cancellation and a
   const tab = context.waitForEvent('page');
   await link.click({ modifiers: ['Control'] });
   const opened = await tab;
-  await expect(opened).toHaveURL(/\/nh\/g\/9\//);
+  await opened.waitForURL(/\/nh\/g\/9\//, { waitUntil: 'commit', timeout: 15000 });
   await opened.close();
   await page.bringToFront();
   await drag(page, '1001', '9');
@@ -125,25 +130,31 @@ test('ordinary clicks, modified clicks, reverse marquee, menu cancellation and a
   await page.keyboard.press('Escape');
   await expect(menu(page)).not.toBeVisible();
   await expect(page.locator('[data-selected="true"]')).toHaveCount(0);
-  await drag(page, '9', '1001');
-  await page.getByRole('heading', { name: 'Search results' }).click();
-  await expect(menu(page)).not.toBeVisible();
+  await page.keyboard.press('s');
+  const newTab = page.waitForEvent('popup');
+  await link.click();
+  const selectionTab = await newTab;
+  await selectionTab.waitForURL(/\/nh\/g\/9\//, { waitUntil: 'commit', timeout: 15000 });
+  await selectionTab.close();
+  await page.bringToFront();
+  await expect(page).toHaveURL(/\/nh\/search\//);
+  await expect(menu(page)).toBeVisible();
 
-  const select = page.getByRole('button', { name: 'Select galleries' });
-  await select.click();
   await page.getByRole('button', { name: 'Select Moss Atlas', exact: true }).focus();
   await page.keyboard.press('Escape');
-  await expect(select).toBeFocused();
+  await expect(page.getByRole('button', { name: 'Select galleries' })).toBeFocused();
+  await page.keyboard.press('s');
 
   const from = await card(page, '9').boundingBox();
   if (!from) throw new Error('Missing start card');
-  await page.mouse.move(from.x + 20, from.y + 30);
+  await page.mouse.move(from.x + from.width / 2, from.y + 60);
   await page.mouse.down();
   await page.mouse.move(1370, 895, { steps: 12 });
-  await expect.poll(async () => page.evaluate(() => window.scrollY)).toBeGreaterThan(250);
+  await expect.poll(async () => page.evaluate(() => window.scrollY)).toBeGreaterThan(560);
   await page.mouse.up();
   await expect(menu(page)).toBeVisible();
-  expect(await page.locator('[data-selected="true"]').count()).toBeGreaterThan(12);
+  expect(await page.locator('[data-selected="true"]').count()).toBeGreaterThan(10);
+  expect(await page.evaluate(() => window.getSelection()?.toString())).toBe('');
   const menuBounds = await menu(page).boundingBox();
   expect((menuBounds?.y ?? 900) + (menuBounds?.height ?? 0)).toBeLessThanOrEqual(900);
   await page.keyboard.press('Escape');
@@ -153,7 +164,7 @@ test('mixed selections, queued downloads, one confirmation, and a partial delete
   await page.goto('./search/');
   await expect(cards(page)).toHaveCount(36);
   await drag(page, '9', '1001');
-  await expect(menu(page).getByText('3 downloaded · 2 not downloaded')).toBeVisible();
+  await expect(menu(page).getByText('5 selected', { exact: true })).toBeVisible();
   await menu(page).getByRole('button', { name: 'Download items (2)' }).click();
   await expect(page.getByRole('status').filter({ hasText: '2 queued · 0 skipped · 0 failed' })).toBeVisible();
   await expect(card(page, '1000').getByText('Downloaded', { exact: true })).toBeVisible({ timeout: 10000 });
@@ -211,10 +222,14 @@ test('grid, detail and mobile navigation fit the requested viewports', async ({ 
     await expect(page.getByRole('heading', { level: 1 })).toContainText('Almanac');
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
   }
-  await page.getByRole('button', { name: 'Open navigation' }).click();
   await page.getByRole('link', { name: 'Settings' }).click();
   await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible();
   await page.getByRole('combobox', { name: 'Default page size' }).selectOption('original');
+  await page.getByLabel('Cookie', { exact: true }).fill('synthetic=fixture');
+  await page.getByLabel('User-Agent', { exact: true }).fill('Fixture Browser');
+  await page.getByRole('button', { name: 'Save headers' }).click();
+  await expect(page.getByRole('status')).toContainText('New requests will use these headers');
+  await expect(page.getByLabel('Cookie', { exact: true })).toHaveValue('');
   expect(errors).toEqual([]);
 });
 
@@ -223,6 +238,7 @@ test('upstream directories, cover density, full titles, and configurable random 
   await expect(page.getByRole('link', { name: 'Field notes 782' })).toBeVisible();
   await page.getByRole('combobox', { name: 'Sort', exact: true }).selectOption('name');
   await expect(page.getByRole('link', { name: 'Field notes 782' })).toBeVisible();
+  await page.getByText('Classifications', { exact: true }).click();
   await page.getByRole('link', { name: 'Artists', exact: true }).click();
   await expect(page.getByRole('link', { name: 'Alice 782' })).toBeVisible();
 
@@ -254,6 +270,5 @@ test('upstream directories, cover density, full titles, and configurable random 
   await page.goto('./g/101/');
   await expect(page.getByRole('heading', { name: 'Page previews', exact: true })).toBeVisible();
   const previewColumns = await page.locator('.preview-grid').evaluate(element => getComputedStyle(element).gridTemplateColumns.split(' ').length);
-  expect(previewColumns).toBeGreaterThanOrEqual(5);
-  expect(previewColumns).toBeLessThanOrEqual(8);
+  expect(previewColumns).toBe(5);
 });

@@ -2,18 +2,18 @@
 name: NH Library
 description: A compact, dark workspace for browsing, downloading, and reading galleries.
 colors:
-  background: "#0c1522"
-  rail: "#101c2b"
-  surface: "#142235"
-  raised: "#1b2c41"
-  hover: "#22364e"
-  ink: "#edf3fa"
-  muted: "#a9bbcf"
-  quiet: "#91a5be"
-  line: "#2b3c52"
-  brand: "#59c9f5"
-  brand-ink: "#092131"
-  brand-surface: "#15354a"
+  background: "#10101b"
+  rail: "#151522"
+  surface: "#1c1d30"
+  raised: "#262940"
+  hover: "#303450"
+  ink: "#f0efff"
+  muted: "#b4b7d4"
+  quiet: "#a1a4c5"
+  line: "#333553"
+  brand: "#66e4ce"
+  brand-ink: "#072723"
+  brand-surface: "#1c3b3e"
   danger: "#ff9aa5"
   danger-surface: "#432631"
   success: "#8cdec1"
@@ -122,20 +122,20 @@ components:
 
 **Creative North Star — The Gallery Grid**
 
-The gallery grid is the working surface. Covers, titles, and actions follow the same order on every card so people can scan rows and act on selected galleries. The dark navy chrome and compact controls leave most of the viewport for the collection.
+The gallery grid is the working surface. Covers, titles, and actions follow the same order on every card so people can scan rows and act on selected galleries. The dark violet chrome and compact controls leave most of the viewport for the collection.
 
 The interface uses English labels and pairs the official nhentai logo with the NH Library wordmark. An optional `logo.png` overrides the default. Production covers and pages come from the upstream catalog or local library. The synthetic artwork in review captures comes from `tests/e2e/spa_fixture.py` and is used only in that fixture.
 
 - The top bar keeps search and queue access together.
-- The navigation rail groups sources and classifications.
+- The top navigation groups sources and keeps classifications in a dropdown.
 - Selection and download states use symbols or text alongside color.
 
 ## Colors
 
-- **Cyan** marks primary actions, focus, and selection. Active navigation pairs it with the tinted brand surface.
-- **Ink navy** grounds the workspace. The rail and cards share a lighter navy, while fields and dialogs use the surface tone. The border and hover tokens provide local separation.
+- **Mint** marks primary actions, focus, and selection. Active navigation pairs it with the tinted brand surface.
+- **Ink violet** grounds the workspace. The rail and cards share a lighter violet, while fields and dialogs use the surface tone. The border and hover tokens provide local separation.
 - **Ink**, **muted**, and **quiet** distinguish text, metadata, and placeholders.
-- **Mint**, **amber**, **rose**, and **violet** identify success, warning, danger, and decensored badges.
+- **Pale green**, **amber**, **rose**, and **violet** identify success, warning, danger, and decensored badges.
 
 ## Typography
 
@@ -143,9 +143,9 @@ Use the system UI stack with Traditional Chinese and Japanese fallbacks. Titles 
 
 ## Layout
 
-The desktop shell has a sticky 64px top bar, a 203px rail, and a main region capped at 1820px. A cover density slider starts at five covers per row. Available width caps the slider at eight columns or fewer. The grid uses 12px gaps and the reader preview grid fits up to eight pages per row.
+The sticky header places search and status above top navigation in a full-width shell capped at 1720px. A faint animated grid fades behind the page heading. A cover density slider starts at five covers per row. Available width caps the slider at eight columns or fewer. The grid uses 12px gaps and the detail preview grid caps each row at five pages.
 
-At 900px and below, navigation opens from the top bar into a drawer. At 580px and below, search spans a second row. The reader puts page controls above a scrollable canvas and reflows its header at 690px and below.
+At 680px and below, search spans a separate row and primary navigation keeps compact text labels. The reader puts page controls above a scrollable canvas and reflows its header at 690px and below.
 
 ## Elevation & Depth
 
@@ -157,10 +157,10 @@ Use 7px corners on controls, 12px on cards and overlays, and 4px on badges. Cont
 
 ## Components
 
-- **Buttons and fields.** Standard controls have a 36px minimum height. Neutral controls gain a brighter border on hover. The shared cyan focus outline is 2px with a 3px offset. Search marks focus on the containing field. Disabled controls reduce opacity.
-- **Navigation.** Icon and label pairs share a row. Hover lightens the row and its text. The active item uses cyan on a tinted surface and sets `aria-current`.
-- **Gallery card.** The cover and title form the gallery link. A separate footer holds the ID or download status and one download, retry, or delete action. Download uses cyan, and delete uses rose on a tinted surface. Selected cards use a cyan outline and a checkmark. Card actions and selection targets reach 44px on coarse pointers.
-- **Batch menu and delete dialog.** The menu shows selection and eligibility counts with the relevant actions. The deletion dialog explains what will be removed and focuses Cancel on open.
+- **Buttons and fields.** Standard controls have a 36px minimum height. Neutral controls gain a brighter border on hover. The shared mint focus outline is 2px with a 3px offset. Search marks focus on the containing field. Disabled controls reduce opacity.
+- **Navigation.** Icon and label pairs share a row. Hover lightens the row and its text. The active item uses mint on a tinted surface and sets `aria-current`.
+- **Gallery card.** The cover and title form the gallery link. A separate footer holds the ID or download status and one download, retry, or delete action. Download uses mint, and delete uses rose on a tinted surface. Selected cards use a mint outline and a checkmark. Card actions and selection targets reach 44px on coarse pointers.
+- **Batch bar and delete dialog.** Press S to enter selection mode. The sticky bar shows the selected count and the available download and deletion actions. The deletion dialog explains what will be removed and focuses Cancel on open.
 
 ## Do's and Don'ts
 

@@ -6,17 +6,15 @@
   import { marquee } from '../features/marquee';
   import { preferences, setGalleryColumns } from '../features/preferences.svelte';
   import { eligible } from '../features/selection';
-  import type { Box, Point } from '../features/selection';
+  import type { Box } from '../features/selection';
   import Button from './ui/Button.svelte';
   import Range from './ui/Range.svelte';
   import GalleryCard from './GalleryCard.svelte';
-  import ContextMenu from './ui/ContextMenu.svelte';
   import Dialog from './ui/Dialog.svelte';
 
   let { items, toolbar }: { items: Gallery[]; toolbar?: Snippet<[Snippet]> } = $props();
   let selected = $state(new Set<string>());
   let box = $state<Box | null>(null);
-  let anchor = $state<Point | null>(null);
   let selecting = $state(false);
   let confirmation = $state<{ ids: string[]; title?: string } | null>(null);
   let selectionButton = $state<HTMLButtonElement>();
@@ -35,7 +33,6 @@
   function clear(restore = false) {
     selected = new Set();
     box = null;
-    anchor = null;
     selecting = false;
     if (restore) selectionButton?.focus();
   }
@@ -47,19 +44,13 @@
     selected = next;
   }
 
-  function open(event: MouseEvent) {
-    const target = event.currentTarget as HTMLElement;
-    if (!selected.size) {
-      selecting = !selecting;
-      return;
-    }
-    const bounds = target.getBoundingClientRect();
-    anchor = { x: bounds.left, y: bounds.bottom };
+  function toggleMode() {
+    if (selecting) clear();
+    else selecting = true;
   }
 
   function confirm(ids: string[], title?: string) {
     confirmation = { ids, title };
-    anchor = null;
   }
 
   function batchDownload() {
@@ -76,8 +67,14 @@
   }
 
   function key(event: KeyboardEvent) {
-    if (event.key === 'Escape' && !confirmation && !anchor && (selected.size || selecting)) {
+    if (confirmation || document.querySelector('dialog[open]')) return;
+    if (event.key === 'Escape' && selecting) {
       clear(true);
+    } else if (event.key.toLowerCase() === 's' && !event.repeat && !event.isComposing &&
+        !event.ctrlKey && !event.metaKey && !event.altKey &&
+        !(event.target instanceof Element && event.target.closest('input,textarea,select,[contenteditable],[role="textbox"]'))) {
+      event.preventDefault();
+      toggleMode();
     }
   }
 
@@ -109,9 +106,10 @@
 {#snippet selectionControl()}
   <div class="grid-actions">
     <Range label="Covers per row" min={1} max={availableColumns} value={columns} oninput={setGalleryColumns} />
-    <Button bind:element={selectionButton} onclick={open} aria-expanded={!!anchor} aria-pressed={selecting && !selected.size}>
+    <Button bind:element={selectionButton} onclick={toggleMode} aria-pressed={selecting}
+      aria-keyshortcuts="S" tone={selecting ? 'primary' : 'default'}>
       <MousePointer2 size={15} />
-      {selected.size ? `${selected.size} selected · Actions` : selecting ? 'Finish selecting' : 'Select galleries'}
+      {selecting ? 'Exit selection' : 'Select galleries'} <kbd aria-hidden="true">S</kbd>
     </Button>
   </div>
 {/snippet}
@@ -128,10 +126,28 @@
   </div>
 {/snippet}
 
-<div class="gallery-list" bind:clientWidth={gridWidth} style:--columns={columns} use:marquee={{
+{#if selecting}
+  <section class="batch-bar" aria-label="Batch actions">
+    <span role="status"><strong>{selected.size} selected</strong></span>
+    <div class="batch-buttons">
+      <Button tone="primary" disabled={!toDownload.length || downloads.busy} onclick={batchDownload}>
+        <Download size={16} /> Download items ({toDownload.length})
+      </Button>
+      <Button tone="danger" disabled={!toDelete.length || downloads.busy} onclick={() => confirm(toDelete)}>
+        <Trash2 size={16} /> Delete downloaded ({toDelete.length})
+      </Button>
+      <Button tone="ghost" disabled={!selected.size} onclick={() => selected = new Set()}>
+        <X size={16} /> Clear selection
+      </Button>
+    </div>
+  </section>
+{/if}
+
+<div class="gallery-list" class:selecting bind:clientWidth={gridWidth} style:--columns={columns} use:marquee={{
+  enabled: selecting,
   update(ids, area) { selected = ids; box = area; },
-  complete(point) { box = null; if (selected.size) anchor = point; },
-  cancel: clear,
+  complete() { box = null; },
+  cancel() { box = null; },
 }}>
   {#if popular.length}
     <section aria-label="Popular galleries">
@@ -154,22 +170,6 @@
   </div>
 {/if}
 
-{#if anchor}
-  <ContextMenu {anchor} close={() => clear(true)}>
-    <div class="menu-summary">
-      <strong>{selected.size} selected</strong>
-      <span>{downloaded} downloaded · {selected.size - downloaded} not downloaded</span>
-    </div>
-    <Button tone="ghost" disabled={!toDownload.length || downloads.busy} onclick={batchDownload}>
-      <Download size={16} /> Download items ({toDownload.length})
-    </Button>
-    <Button tone="ghost" disabled={!toDelete.length || downloads.busy} onclick={() => confirm(toDelete)}>
-      <Trash2 size={16} /> Delete downloaded ({toDelete.length})
-    </Button>
-    <div class="menu-clear"><Button tone="ghost" onclick={() => clear(true)}><X size={16} /> Clear selection</Button></div>
-  </ContextMenu>
-{/if}
-
 <Dialog count={confirmation?.ids.length ?? 0} title={confirmation?.title} onconfirm={batchDelete}
   oncancel={() => { confirmation = null; clear(); }} fallbackFocus={() => selectionButton} />
 
@@ -177,16 +177,15 @@
   .selection-toolbar { display: flex; justify-content: end; margin: 0 0 var(--space-3); }
   .grid-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
   .gallery-list { min-width: 0; }
-  .gallery-list:global([data-marquee-active]) { user-select: none; cursor: crosshair; }
+  .selecting { user-select: none; cursor: crosshair; }
   .gallery-list:global([data-marquee-active]) :global(a) { cursor: crosshair; }
-  section + section { margin-top: var(--space-6); }
+  .gallery-list section + section { margin-top: var(--space-6); }
   h2 { margin-bottom: var(--space-3); }
   .grid { display: grid; grid-template-columns: repeat(var(--columns), minmax(0, 1fr)); gap: var(--space-3); }
-  .marquee { position: fixed; z-index: var(--z-selection); pointer-events: none; border: 1px solid var(--brand); background: #59c9f528; }
+  .marquee { position: fixed; z-index: var(--z-selection); pointer-events: none; border: 1px solid var(--brand); background: #66e4ce28; }
   .marquee span { position: absolute; top: 5px; left: 5px; background: var(--brand); color: var(--brand-ink); font-size: var(--text-xs); padding: 2px 5px; border-radius: 4px; font-weight: 700; white-space: nowrap; }
-  .menu-summary { display: grid; padding: 7px 8px 9px; border-bottom: 1px solid var(--line); margin-bottom: 4px; }
-  .menu-summary span { color: var(--muted); font-size: var(--text-xs); }
-  .menu-clear { border-top: 1px solid var(--line); margin-top: 4px; padding-top: 4px; }
-  :global([aria-label="Batch actions"] .control) { width: 100%; justify-content: start; }
-  :global([aria-label="Batch actions"] .control:has(.lucide-trash-2)) { color: var(--danger); }
+  kbd { font: inherit; font-size: var(--text-xs); border: 1px solid currentColor; border-radius: 4px; min-width: 17px; text-align: center; opacity: .8; }
+  .batch-bar { position: sticky; top: var(--header-height); z-index: 15; display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-4); padding: var(--space-2) var(--space-3); margin-bottom: var(--space-3); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); box-shadow: var(--shadow); }
+  .batch-bar strong { color: var(--brand); font-size: var(--text-sm); }
+  .batch-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 </style>

@@ -28,6 +28,7 @@
 | `GET /catalog/g/{id}/{page}` | 目前與下一張圖、可讀頁碼及預覽模式。 |
 | `POST /batch/download` | `{"ids":["9","100"]}`。略過已下載或有進行中工作者，其他交給既有佇列。 |
 | `POST /batch/delete` | 同樣的 ID 陣列。逐筆確認 CBZ 存在且沒有進行中的工作，再執行刪除。 |
+| `POST /settings/upstream` | 同源 JSON 更新 `cookie` 或 `user_agent`。回傳 `{"ok":true}`，更新只在目前伺服器程序有效。 |
 
 每筆 batch 最多 100 個 ID。回應包含 `counts.succeeded`、`counts.skipped`、
 `counts.failed` 和 `results`。每項結果包含 `id`、`outcome`、`error` 與目前

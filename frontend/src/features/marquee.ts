@@ -2,8 +2,9 @@ import { rectangle, selectedIds } from './selection';
 import type { Box, Point } from './selection';
 
 interface MarqueeOptions {
+  enabled: boolean;
   update: (ids: Set<string>, box: Box) => void;
-  complete: (point: Point) => void;
+  complete: () => void;
   cancel: () => void;
 }
 
@@ -69,7 +70,7 @@ export function marquee(node: HTMLElement, options: MarqueeOptions) {
   }
 
   function down(event: PointerEvent) {
-    if (pointer !== null || event.pointerType !== 'mouse' || !event.isPrimary || event.button !== 0 ||
+    if (!options.enabled || pointer !== null || event.pointerType !== 'mouse' || !event.isPrimary || event.button !== 0 ||
         event.ctrlKey || event.metaKey || event.altKey || event.shiftKey ||
         !(event.target instanceof Element) || event.target.closest(controls)) return;
     suppressClick = false;
@@ -77,7 +78,7 @@ export function marquee(node: HTMLElement, options: MarqueeOptions) {
     origin = cursor = point(event);
     anchor = documentPoint(origin);
     dirty = true;
-    topBoundary = Math.max(edge, parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--header-height')) || 0);
+    topBoundary = Math.max(edge, parseFloat(getComputedStyle(node).getPropertyValue('--header-height')) || 0);
   }
 
   function move(event: PointerEvent) {
@@ -114,7 +115,7 @@ export function marquee(node: HTMLElement, options: MarqueeOptions) {
       setTimeout(() => { suppressClick = false; }, 0);
     }
     reset();
-    if (completed) options.complete(cursor);
+    if (completed) options.complete();
   }
 
   function cancel(event: Event) {
@@ -156,5 +157,11 @@ export function marquee(node: HTMLElement, options: MarqueeOptions) {
   window.addEventListener('keydown', key, { signal });
   window.addEventListener('scroll', schedule, { signal, passive: true });
   node.addEventListener('click', click, { signal, capture: true });
-  return { destroy() { listeners.abort(); observer.disconnect(); reset(); } };
+  return {
+    update(next: MarqueeOptions) {
+      options = next;
+      if (!options.enabled) reset();
+    },
+    destroy() { listeners.abort(); observer.disconnect(); reset(); },
+  };
 }

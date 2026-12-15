@@ -55,6 +55,10 @@ export const api = {
     }
     return data;
   },
+  async updateUpstream(cookie: string, user_agent: string) {
+    await request<{ ok: boolean }>('/settings/upstream', { body: { cookie, user_agent } });
+    invalidateCatalog();
+  },
   detail(id: string, signal: AbortSignal) {
     return request<GalleryDetail>('/catalog/g/' + id, { signal });
   },

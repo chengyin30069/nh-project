@@ -1,17 +1,17 @@
 :root {
   color-scheme: dark;
-  --background: #0c1522;
-  --rail: #101c2b;
-  --surface: #142235;
-  --raised: #1b2c41;
-  --hover: #22364e;
-  --ink: #edf3fa;
-  --muted: #a9bbcf;
-  --quiet: #91a5be;
-  --line: #2b3c52;
-  --brand: #59c9f5;
-  --brand-ink: #092131;
-  --brand-surface: #15354a;
+  --background: #10101b;
+  --rail: #151522;
+  --surface: #1c1d30;
+  --raised: #262940;
+  --hover: #303450;
+  --ink: #f0efff;
+  --muted: #b4b7d4;
+  --quiet: #a1a4c5;
+  --line: #333553;
+  --brand: #66e4ce;
+  --brand-ink: #072723;
+  --brand-surface: #1c3b3e;
   --danger: #ff9aa5;
   --danger-surface: #432631;
   --success: #8cdec1;
@@ -64,7 +64,7 @@ h2 { font-size: var(--text-lg); line-height: 1.25; letter-spacing: -.018em; }
 .control:active:not(:disabled) { background: var(--raised); }
 .control:disabled { opacity: .5; }
 .control.primary { background: var(--brand); border-color: var(--brand); color: var(--brand-ink); }
-.control.primary:hover:not(:disabled) { background: #85dcff; border-color: #85dcff; }
+.control.primary:hover:not(:disabled) { background: #a2f5e5; border-color: #a2f5e5; }
 .control.danger { background: var(--danger-surface); color: var(--danger); border-color: #78434f; }
 .control.danger:hover:not(:disabled) { background: #55303d; border-color: var(--danger); }
 .control.ghost { background: transparent; border-color: transparent; }
