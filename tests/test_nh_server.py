@@ -431,7 +431,7 @@ class LocalLibraryTests(unittest.TestCase):
         return CacheSettings(**values)
 
     def test_invalid_upstream_headers_identify_the_setting_without_sending_credentials(self):
-        with tempfile.TemporaryDirectory() as tmp, patch("server.nh_server.urlopen") as fetch:
+        with tempfile.TemporaryDirectory() as tmp, patch("server.upstream.UpstreamClient.get") as fetch:
             manager = DownloadManager(storage_dir=Path(tmp), autostart=False)
             cookie = "synthetic=" + "x" * 502 + "…"
             library = LocalLibrary(manager, env={"NH_COOKIE": cookie}, cache_autostart=False)

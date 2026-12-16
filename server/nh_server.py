@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import signal
+import select
 import sqlite3
 import hashlib
 import html
@@ -31,11 +32,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Iterable
 from urllib.parse import parse_qs, quote, unquote, urlparse
-from urllib.error import HTTPError
-from urllib.request import Request, urlopen
 
 try:
     from server.archive import ArchiveImage, ArchiveReader, IMAGE_SUFFIXES, ZIP_ERRORS, cover_html, open_archive, revision
+    from server.upstream import Singleflight, UpstreamClient, Response as UpstreamResponse
+    from server.events import EventFeed
     from server.job_store import JobStore
     from server.library_state import LibraryState
     from server.cache import CacheSettings, CachedImage, LocalCache
@@ -44,6 +45,8 @@ try:
     from server.config import config_environment, find_config_path, load_yaml_config
 except ModuleNotFoundError:  # Direct execution: python3 server/nh_server.py
     from archive import ArchiveImage, ArchiveReader, IMAGE_SUFFIXES, ZIP_ERRORS, cover_html, open_archive, revision
+    from upstream import Singleflight, UpstreamClient, Response as UpstreamResponse
+    from events import EventFeed
     from job_store import JobStore
     from library_state import LibraryState
     from cache import CacheSettings, CachedImage, LocalCache
@@ -202,7 +205,7 @@ class Job:
     last_saved: float = 0
     published: bool = False
 
-    def to_dict(self) -> dict[str, object]:
+    def to_dict(self, log_limit=None) -> dict[str, object]:
         return {
             "job_id": self.job_id,
             "id": self.gallery_id,
@@ -212,7 +215,7 @@ class Job:
             "finished_at": self.finished_at,
             "return_code": self.return_code,
             "error": self.error,
-            "logs": list(self.logs),
+            "logs": list(self.logs) if log_limit is None else list(self.logs)[-log_limit:] if log_limit else [],
         }
 
 
@@ -255,6 +258,7 @@ class DownloadManager:
         self.worker: threading.Thread | None = None
         self.archive_ready_callback = None
         self.gallery_deleted_callback = None
+        self.change_callback = None
         self.cache = None
         if self.store:
             for record in self.store.records():
@@ -355,6 +359,7 @@ class DownloadManager:
                 else:
                     self.queued_job_ids.append(job.job_id)
                     self.queue.put_nowait(job)
+                self._notify_change(gallery_id)
             return job, True
 
     def control(self, job_id, action):
@@ -364,8 +369,12 @@ class DownloadManager:
                 raise FileNotFoundError("job not found")
             if action == "cancel":
                 if job.status == "queued":
-                    self._set_status(job, "cancelled")
                     self.queued_job_ids.remove(job.job_id)
+                    try:
+                        self._set_status(job, "cancelled")
+                    except sqlite3.Error:
+                        self.queued_job_ids.appendleft(job.job_id)
+                        raise
                 elif job.status == "running" and not job.published:
                     job.cancel.set()
                     if self.running is job and self.process is not None:
@@ -414,6 +423,10 @@ class DownloadManager:
             self.store.save(job)
             job.last_saved = time.monotonic()
 
+    def _notify_change(self, gallery_id):
+        if self.change_callback is not None:
+            self.change_callback("queue", gallery_id)
+
     def _remember(self, job):
         if job.job_id in self.recent_job_ids:
             self.recent_job_ids.remove(job.job_id)
@@ -452,28 +465,38 @@ class DownloadManager:
     def galleries_status(self, gallery_ids: Iterable[str]) -> dict[str, dict[str, object]]:
         return {gallery_id: self.gallery_status(gallery_id) for gallery_id in gallery_ids}
 
-    def queue_snapshot(self) -> dict[str, object]:
+    def queue_snapshot(self, log_limit=None, *, active_limit=None) -> dict[str, object]:
         with self.lock:
-            running = [job.to_dict() for job in self.jobs.values() if job.status == "running"]
+            running = [job.to_dict(log_limit) for job in self.jobs.values() if job.status == "running"]
             queued = [
-                self.jobs[job_id].to_dict()
+                self.jobs[job_id].to_dict(log_limit)
                 for job_id in self.queued_job_ids
                 if job_id in self.jobs and self.jobs[job_id].status == "queued"
             ]
             recent = [
-                self.jobs[job_id].to_dict()
+                self.jobs[job_id].to_dict(log_limit)
                 for job_id in self.recent_job_ids
                 if job_id in self.jobs and self.jobs[job_id].status in TERMINAL_STATUSES
             ]
             return {
                 "running": running,
-                "queued": queued,
+                "queued": queued if active_limit is None else queued[:active_limit],
                 "recent": recent,
                 "counts": {
                     "running": len(running),
                     "queued": len(queued),
                     "recent": len(recent),
                 },
+            }
+
+    def queue_changes(self, ids):
+        with self.lock:
+            ids = set(ids)
+            return {
+                "jobs": [job.to_dict(0) for job in self.jobs.values() if job.gallery_id in ids],
+                "recent": list(self.recent_job_ids),
+                "counts": {"running": int(self.running is not None and self.running.status == "running"),
+                           "queued": len(self.queued_job_ids), "recent": len(self.recent_job_ids)},
             }
 
     def delete_gallery(self, gallery_id: str) -> dict[str, object]:
@@ -518,6 +541,7 @@ class DownloadManager:
         with self.lock:
             if self.active_by_gallery_id.get(gallery_id) == job_id:
                 self.active_by_gallery_id.pop(gallery_id, None)
+        self._notify_change(gallery_id)
 
         return {
             "id": gallery_id,
@@ -587,9 +611,9 @@ class DownloadManager:
                         return
                     if job.status != "queued":
                         continue
-                    self._set_status(job, "running")
                     self.queued_job_ids.remove(job.job_id)
                     self.running = job
+                    self._set_status(job, "running")
                 self._run_job(job)
             except sqlite3.Error as exc:
                 # Preserve the durable queued/running record for recovery.
@@ -632,6 +656,7 @@ class DownloadManager:
                 raise
             if status in TERMINAL_STATUSES:
                 self._remember(job)
+            self._notify_change(job.gallery_id)
 
     def _run_job(self, job: Job) -> None:
         archive = self.archive_path(job.gallery_id)
@@ -739,15 +764,6 @@ class DownloadManager:
 
 
 @dataclass(frozen=True)
-class UpstreamResponse:
-    data: bytes
-    content_type: str
-    charset: str
-    status: int
-    final_path: str
-
-
-@dataclass(frozen=True)
 class ProxyResponse:
     data: bytes
     content_type: str
@@ -820,21 +836,37 @@ class LocalLibrary:
         self._random_lock = threading.Lock()
         self.database = LibraryDatabase(manager.storage_dir)
         low_resource = self.env.get("NH_LOW_RESOURCE_MODE", "").lower() in {"1", "true"}
+        self.events = EventFeed(limit=4 if low_resource else 8)
+        self.manager.change_callback = self.events.publish
+        self.upstream = UpstreamClient(low_resource=low_resource)
+        self.singleflight = Singleflight()
         self.indexer = LibraryIndexer(
             self.database,
             self._fetch_index_metadata,
-            autostart=cache_autostart if index_autostart is None else index_autostart,
-            request_interval=2 if low_resource else 1,
-            scan_interval=1800 if low_resource else 300,
+            autostart=False, request_interval=2 if low_resource else 1,
+            scan_interval=int(self.env.get("NH_INDEX_RECONCILE_SECONDS", "3600" if low_resource else "1800")),
+            poll_interval=int(self.env.get("NH_INDEX_POLL_SECONDS", "900" if low_resource else "300")),
+            gallery_lock=manager.gallery_lock,
         )
         self.state = LibraryState(self)
+        start_indexer = cache_autostart if index_autostart is None else index_autostart
+        if start_indexer:
+            self.indexer.start()
         self.manager.archive_ready_callback = self._archive_ready
-        self.manager.gallery_deleted_callback = self.database.delete_gallery
+        self.manager.gallery_deleted_callback = self._archive_deleted
 
     def _archive_ready(self, archive: Path) -> None:
+        if self.indexer.worker is not None:
+            self.indexer.notify(archive.stem)
+            return
         status = self.database.index_archive(archive)
         if status == "pending":
             self.indexer.wake()
+
+    def _archive_deleted(self, gallery_id: str) -> None:
+        self.database.delete_gallery(gallery_id)
+        if self.indexer.worker is not None:
+            self.indexer.notify(gallery_id)
 
     def _fetch_index_metadata(self, gallery_id: str) -> dict[str, object]:
         response = self.public_api_response(f"/api/v2/galleries/{gallery_id}")
@@ -924,18 +956,23 @@ class LocalLibrary:
         cached = self.cache.read_bytes(cache_path, self.cache.settings.api_ttl_seconds)
         if cached is not None and cached[1]:
             return ProxyResponse(cached[0], "application/json; charset=utf-8")
-        try:
-            response = self._fetch_nhentai(path_with_query)
-        except Exception:
-            if cached is not None:
-                return ProxyResponse(cached[0], "application/json; charset=utf-8", stale=True)
-            raise
-        if 200 <= response.status < 300:
-            self.cache.write_bytes(cache_path, response.data)
+        def refresh():
+            latest = self.cache.read_bytes(cache_path, self.cache.settings.api_ttl_seconds, count=False) or cached
+            if latest is not None and latest[1]:
+                return ProxyResponse(latest[0], "application/json; charset=utf-8")
+            try:
+                response = self._fetch_nhentai(path_with_query)
+            except Exception:
+                if latest is not None:
+                    return ProxyResponse(latest[0], "application/json; charset=utf-8", stale=True)
+                raise
+            if 200 <= response.status < 300:
+                self.cache.write_bytes(cache_path, response.data)
+            if response.status >= 500 and latest is not None:
+                return ProxyResponse(latest[0], "application/json; charset=utf-8", stale=True)
             return ProxyResponse(response.data, response.content_type, response.status)
-        if response.status >= 500 and cached is not None:
-            return ProxyResponse(cached[0], "application/json; charset=utf-8", stale=True)
-        return ProxyResponse(response.data, response.content_type, response.status)
+
+        return self.singleflight.call(("api", path_with_query), refresh)
 
     def page_image_path(self, gallery_id: str, page: str) -> ArchiveImage | None:
         manifest = self.archives.manifest(gallery_id)
@@ -1013,21 +1050,28 @@ class LocalLibrary:
         cached = None if is_random else self.cache.read_html(cache_path)
         if cached is not None and cached[1]:
             return cached[0], False
-        try:
-            response = self._fetch_nhentai(path_with_query)
-            if response.final_path != self._normalized_path(path_with_query):
-                raise LocalRedirect(response.final_path, no_store=is_random)
-            if response.status >= 400:
-                raise RuntimeError(f"upstream returned HTTP {response.status}")
-            source = response.data.decode(response.charset, "replace")
-        except LocalRedirect:
-            raise
-        except Exception:
-            if cached is not None:
-                return cached[0], True
-            raise
-        self.cache.write_html(cache_path, source)
-        return source, False
+        def refresh():
+            latest = None if is_random else self.cache.read_html(cache_path, count=False) or cached
+            if latest is not None and latest[1]:
+                return latest[0], False
+            try:
+                response = self._fetch_nhentai(path_with_query)
+                if response.final_path != self._normalized_path(path_with_query):
+                    raise LocalRedirect(response.final_path, no_store=is_random)
+                if response.status >= 400:
+                    raise RuntimeError(f"upstream returned HTTP {response.status}")
+                source = response.data.decode(response.charset, "replace")
+            except LocalRedirect:
+                raise
+            except Exception:
+                if latest is not None:
+                    return latest[0], True
+                raise
+            if not is_random:
+                self.cache.write_html(cache_path, source)
+            return source, False
+
+        return refresh() if is_random else self.singleflight.call(("html", path_with_query), refresh)
 
     def update_upstream_auth(self, payload: dict[str, object]) -> None:
         changes = {}
@@ -1064,21 +1108,8 @@ class LocalLibrary:
         return headers
 
     def _fetch_nhentai(self, path_with_query: str) -> UpstreamResponse:
-        request = Request(f"https://nhentai.net{path_with_query}", headers=self._upstream_headers(include_cookie=True))
-        try:
-            response = urlopen(request, timeout=20)  # noqa: S310 - fixed upstream host.
-        except HTTPError as exc:
-            response = exc
-        with response:
-            final_url = urlparse(response.geturl())
-            if final_url.scheme != "https" or final_url.hostname != "nhentai.net":
-                raise PermissionError("upstream redirected outside nhentai.net")
-            charset = response.headers.get_content_charset() or "utf-8"
-            content_type = response.headers.get("Content-Type", "application/octet-stream")
-            final_path = final_url.path or "/"
-            if final_url.query:
-                final_path = f"{final_path}?{final_url.query}"
-            return UpstreamResponse(response.read(), content_type, charset, response.status, final_path)
+        return self.upstream.get(f"https://nhentai.net{path_with_query}",
+                                 self._upstream_headers(include_cookie=True))
 
     def _normalized_path(self, path_with_query: str) -> str:
         parsed = urlparse(path_with_query)
@@ -1175,25 +1206,23 @@ class LocalLibrary:
         offset = (page_number - 1) % len(servers)
         servers = servers[offset:] + servers[:offset]
         headers = self._upstream_headers(include_cookie=False)
-        last_error: Exception | None = None
+        error = "no image CDN response"
         safe_path = quote(remote_path.lstrip("/"), safe="/._-")
+        deadline = time.monotonic() + 30
         for server in servers:
-            request = Request(f"https://{subdomain}{server}.nhentai.net/{safe_path}", headers=headers)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
             try:
-                with urlopen(request, timeout=20) as response:  # noqa: S310 - validated nhentai CDN host.
-                    final = urlparse(response.geturl())
-                    if final.scheme != "https" or not re.fullmatch(rf"{subdomain}[1-9]\.nhentai\.net", final.hostname or ""):
-                        raise PermissionError("image CDN redirected outside nhentai.net")
-                    content_type = response.headers.get("Content-Type", "").lower()
-                    if not content_type.startswith("image/"):
-                        raise ValueError("preview response is not an image")
-                    data = response.read(max_bytes + 1)
-                    if len(data) > max_bytes:
-                        raise ValueError("preview image exceeds size limit")
-                    return data
-            except Exception as exc:  # noqa: BLE001 - retry the configured CDN mirrors.
-                last_error = exc
-        raise RuntimeError(f"all preview image servers failed: {last_error}")
+                response = self.upstream.get(f"https://{subdomain}{server}.nhentai.net/{safe_path}", headers,
+                                             kind=subdomain, max_bytes=max_bytes, retries=0, budget=remaining)
+                if response.status == 200 and response.content_type.lower().startswith("image/"):
+                    return response.data
+                error = f"invalid image CDN response (HTTP {response.status})"
+            except (OSError, RuntimeError, ValueError) as exc:
+                error = str(exc)
+            time.sleep(min(.1, max(0, deadline - time.monotonic())))
+        raise RuntimeError(f"all preview image servers failed: {error}")
 
     def _archive_cover_html(self, gallery_id: str) -> str:
         return cover_html(self.manager.archive_path(gallery_id))
@@ -1371,6 +1400,7 @@ def make_library_handler(
         "/collections": (state.collections, state.update_collection),
         "/storage": (lambda _params: state.storage(), state.configure),
         "/maintenance": (state.maintenance.list, state.maintenance.start),
+        "/saved-searches": (state.saved_searches, state.update_searches),
         "/queue/control": (None, lambda payload: library.manager.control(payload.get("job"), payload.get("action"))),
     }
 
@@ -1435,8 +1465,14 @@ def make_library_handler(
                 self._send_bytes(shell.encode("utf-8"), "text/html; charset=utf-8",
                                  extra_headers={"Cache-Control": "no-cache"})
                 return
+            if path == f"{LOCAL_API_PREFIX}/events":
+                if not self._same_origin():
+                    self._send_json({"error": "same-origin request required"}, status=HTTPStatus.FORBIDDEN)
+                    return
+                self._send_events()
+                return
             if path == f"{LOCAL_API_PREFIX}/queue":
-                self._send_json(library.manager.queue_snapshot())
+                self._send_json(library.manager.queue_snapshot(self._log_limit(parsed.query)))
                 return
             if path.startswith(f"{LOCAL_API_PREFIX}/jobs/"):
                 job_id = path.removeprefix(f"{LOCAL_API_PREFIX}/jobs/")
@@ -1444,7 +1480,7 @@ def make_library_handler(
                 if job is None:
                     self._send_json({"error": "job not found"}, status=HTTPStatus.NOT_FOUND)
                     return
-                self._send_json(job.to_dict())
+                self._send_json(job.to_dict(self._log_limit(parsed.query)))
                 return
             if path.startswith(f"{LOCAL_API_PREFIX}/galleries/"):
                 gallery_id = path.removeprefix(f"{LOCAL_API_PREFIX}/galleries/")
@@ -1606,6 +1642,70 @@ def make_library_handler(
             result = library.manager.delete_gallery(gallery_id)
             self._send_json(result, status=HTTPStatus.CONFLICT if result.get("blocked") else HTTPStatus.OK)
 
+        def _same_origin(self):
+            origin = self.headers.get("Origin")
+            host = self.headers.get("Host")
+            return (self.headers.get("Sec-Fetch-Site") not in {"cross-site", "same-site"}
+                    and (not origin or origin in (f"http://{host}", f"https://{host}")))
+
+        @staticmethod
+        def _log_limit(query):
+            limit = parse_qs(query).get("logs", [None])[0]
+            return min(80, int(limit)) if limit is not None and re.fullmatch(r"[0-9]{1,3}", limit) else None
+
+        def _send_events(self):
+            feed = library.events
+            if not feed.clients.acquire(blocking=False):
+                self._send_json({"error": "event stream is busy"}, status=HTTPStatus.SERVICE_UNAVAILABLE)
+                return
+            try:
+                self.connection.settimeout(5)
+                self.close_connection = True
+                sequence = feed.cursor()
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "private, no-cache, no-transform")
+                self.send_header("X-Accel-Buffering", "no")
+                self.end_headers()
+                self.wfile.write(b"retry: 3000\n\n")
+                self._event("snapshot", feed, sequence, self._event_snapshot())
+                heartbeat = time.monotonic() + 15
+                while not feed.closed:
+                    sequence, updates = feed.wait(sequence, min(2, max(0, heartbeat - time.monotonic())))
+                    # Request bodies are disallowed on this stream. Read readiness
+                    # signals a disconnected peer or a pipelined request.
+                    if sequence is None or select.select([self.connection], [], [], 0)[0]:
+                        break
+                    if updates is None:
+                        self._event("snapshot", feed, sequence, self._event_snapshot())
+                    elif updates:
+                        delta = {}
+                        topics = {name for name, _gallery in updates}
+                        if "queue" in topics:
+                            ids = dict.fromkeys(gallery for _name, gallery in updates if gallery)
+                            delta["galleries"] = library.manager.galleries_status(ids)
+                            delta["queueChanges"] = library.manager.queue_changes(ids)
+                        if "maintenance" in topics:
+                            delta["maintenance"] = state.maintenance.list({})["items"]
+                        self._event("delta", feed, sequence, delta)
+                    if time.monotonic() >= heartbeat:
+                        self.wfile.write(b": heartbeat\n\n")
+                        heartbeat = time.monotonic() + 15
+            except (OSError, sqlite3.Error):
+                pass
+            finally:
+                feed.clients.release()
+
+        def _event_snapshot(self):
+            snapshot = library.manager.queue_snapshot(0)
+            ids = dict.fromkeys(job["id"] for group in ("running", "queued", "recent") for job in snapshot[group])
+            return {"queue": snapshot, "galleries": library.manager.galleries_status(ids),
+                    "maintenance": state.maintenance.list({})["items"]}
+
+        def _event(self, kind, feed, sequence, values):
+            body = json.dumps(values, ensure_ascii=False, separators=(",", ":"))
+            self.wfile.write(f"id: {feed.epoch}-{sequence}\nevent: {kind}\ndata: {body}\n\n".encode("utf-8"))
+
         def _management(self, path: str, *, query="", mutation=False) -> bool:
             if not path.startswith(LOCAL_API_PREFIX + "/"):
                 return False
@@ -1624,11 +1724,7 @@ def make_library_handler(
             operation = methods[mutation]
             if operation is None:
                 return False
-            origin = self.headers.get("Origin")
-            host = self.headers.get("Host")
-            if (self.headers.get("Sec-Fetch-Site") in {"cross-site", "same-site"}
-                    or (origin and origin not in (f"http://{host}", f"https://{host}"))
-                    or (mutation and self.headers.get_content_type() != "application/json")):
+            if not self._same_origin() or (mutation and self.headers.get_content_type() != "application/json"):
                 self._send_json({"error": "same-origin request required"}, status=HTTPStatus.FORBIDDEN)
                 return True
             try:
@@ -1650,7 +1746,7 @@ def make_library_handler(
                 elif match and match[2] == "related":
                     result = catalog.related(match[1])
                 elif match and match[2]:
-                    result = catalog.reader(match[1], match[2])
+                    result = catalog.reader(match[1], match[2], params.get("entry", [""])[0])
                 elif match:
                     result = catalog.detail(match[1])
                 else:
@@ -1900,6 +1996,8 @@ def build_arg_parser(env: dict[str, str] | None = None) -> argparse.ArgumentPars
     parser.add_argument("--storage-dir", default=env.get("NH_FOLDER_PATH"))
     parser.add_argument("--low-resource-mode", action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument("--download-parallel", type=int)
+    parser.add_argument("--index-reconcile-seconds", type=int)
+    parser.add_argument("--index-poll-seconds", type=int)
     parser.add_argument("--html-cache-ttl", type=int, help="HTML freshness lifetime in seconds")
     parser.add_argument("--api-cache-ttl", type=int, help="public read-only API freshness lifetime in seconds")
     parser.add_argument("--html-cache-max-age", type=int, help="remove HTML cache entries unused for this many seconds")
@@ -1978,6 +2076,8 @@ def main() -> None:
     if env.get("NH_LOW_RESOURCE_MODE", "").lower() in {"1", "true"}:
         env.setdefault("NH_CACHE_EVICTION_BATCH_ENTRIES", "64")
     cache_args = {
+        "NH_INDEX_RECONCILE_SECONDS": args.index_reconcile_seconds,
+        "NH_INDEX_POLL_SECONDS": args.index_poll_seconds,
         "NH_HTML_CACHE_TTL_SECONDS": args.html_cache_ttl,
         "NH_API_CACHE_TTL_SECONDS": args.api_cache_ttl,
         "NH_HTML_CACHE_MAX_AGE_SECONDS": args.html_cache_max_age,
@@ -2066,10 +2166,12 @@ def main() -> None:
         pass
     finally:
         httpd.server_close()
+        library.events.close()
         library_httpd.shutdown()
         manager.close()
         library.state.maintenance.stop.set()
-        library.indexer.stop_event.set()
+        library.indexer.close()
+        library.upstream.close()
         library.cache.close()
         library_httpd.server_close()
 

@@ -188,6 +188,7 @@ class CatalogAPI:
         if len(query) > 300 or len(path) > 500 or any(marker in path for marker in "?#\\"):
             raise ValueError("Invalid catalog path or query")
         local = path == "/downloads" or path.startswith("/downloads/")
+        advanced = params.get("advanced", ["0"])[0] == "1"
         route = (path.removeprefix("/downloads") or "/") if local else path
         kind = DIRECTORIES.get(route.removeprefix("/"))
         taxonomy = TAXONOMY.fullmatch(route)
@@ -206,7 +207,7 @@ class CatalogAPI:
 
         def read(number):
             if route == "/search":
-                return self.db.search(query, page=number, per_page=PAGE_SIZE,
+                return self.db.search(query, page=number, per_page=PAGE_SIZE, advanced=advanced,
                                       sort=selected_sort(sort, {"relevance", "downloaded", "id"}, "relevance"))
             if taxonomy:
                 _name, records, total = self.db.taxonomy(
@@ -288,8 +289,9 @@ class CatalogAPI:
 
     def detail(self, gallery_id: str) -> dict:
         status = self.manager.gallery_status(gallery_id)
-        images = self.library.archives.manifest(gallery_id).images if status["downloaded"] else []
         if status["downloaded"]:
+            manifest = self.library.archives.manifest(gallery_id)
+            images = manifest.images
             record = self.db.gallery(gallery_id)
             if record is None:
                 self.db.index_archive(self.manager.archive_path(gallery_id))
@@ -306,7 +308,8 @@ class CatalogAPI:
                 "number": image.stem,
                 "image": image.url,
                 "thumbnail": f"/preview-thumbnail/{gallery_id}/{image.stem}" if image.stem in available_thumbnails else "",
-            } for image in images]
+                **({"entry": index} if manifest.by_page[image.stem] != index else {}),
+            } for index, image in enumerate(images)]
             return {"id": gallery_id, "title": title, "secondaryTitle": subtitle, "tags": tags,
                     "pages": pages, "thumbnail": pages[0]["image"] if pages else "",
                     "pending": record.get("metadata_status") == "pending", "state": status}
@@ -376,12 +379,16 @@ class CatalogAPI:
                                           "thumbnail": thumbnail, "languages": languages})
         return {"items": self.with_status(list(cards.values()))}
 
-    def reader(self, gallery_id: str, page: str) -> dict:
+    def reader(self, gallery_id: str, page: str, entry: str = "") -> dict:
         local = self.manager.archive_path(gallery_id).exists()
         if local:
             manifest = self.library.archives.manifest(gallery_id)
             index = manifest.by_page.get(page, -1)
             pages = manifest.pages
+            if entry.isascii() and entry.isdecimal() and len(entry) <= 5:
+                ordinal = int(entry)
+                if ordinal < len(pages) and pages[ordinal] == page:
+                    index = ordinal
             image = manifest.images[index].url if index >= 0 else ""
             next_image = manifest.images[index + 1].url if 0 <= index < len(pages) - 1 else ""
         else:
@@ -394,7 +401,10 @@ class CatalogAPI:
             next_image = f"/preview-media/{gallery_id}/{index + 1}" if valid and index < count else ""
         titles = metadata.get("title") if not local else None
         title = titles.get("english") if isinstance(titles, dict) else None
+        duplicates = {index: item.url for index, item in enumerate(manifest.images)
+                      if manifest.by_page[item.stem] != index} if local and len(manifest.by_page) != len(pages) else {}
         return {"id": gallery_id, "page": page, "pages": list(pages), "preview": not local,
+                "entry": index if local else index - 1 if valid else -1, "duplicateImages": duplicates,
                 "image": image, "nextImage": next_image, "version": str(time.time_ns()),
                 "title": title[:1000] if isinstance(title, str) else "",
                 "preload": self.library.state.preload,

@@ -1,5 +1,4 @@
 import os
-import sqlite3
 import tempfile
 import threading
 import time
@@ -9,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from server.cache import CacheSettings, LocalCache
+from server.catalog_api import CatalogAPI
 from server.nh_server import DownloadManager, LocalLibrary
 
 
@@ -124,6 +124,9 @@ class CacheStorageTests(unittest.TestCase):
             self.assertEqual(manifest.pages, ("1", "1", "10"))
             self.assertEqual(library.media_path("9", "1.jpg").read_bytes(), b"a")
             self.assertEqual(library.media_path("9", "z/1.jpg").read_bytes(), b"z")
+            reader = CatalogAPI(library).reader("9", "1", "1")
+            self.assertEqual(reader["image"], "/media/9/z%2F1.jpg")
+            self.assertEqual(reader["nextImage"], "/media/9/10.png")
             self.assertNotEqual(manifest.images[0].version, version)
             version = manifest.images[0].version
         self.assertFalse(self.manager.local_extract_dir("9").exists())

@@ -12,6 +12,13 @@
 
   let queue = $derived(downloads.queue);
   let jobs = $derived(queue ? [...queue.running, ...queue.queued, ...queue.recent] : []);
+  let logs = $state<Record<string, string[]>>({});
+  let logErrors = $state<Record<string, string>>({});
+  async function loadLog(id: string) {
+    try { logs[id] = (await api.job(id)).logs; logErrors[id] = ''; }
+    catch (error) { logErrors[id] = error instanceof Error ? error.message : 'Could not load the job log.'; }
+  }
+
   let actionError = $state('');
   let busy = $state(false);
   async function control(job: string, action: 'cancel' | 'retry') {
@@ -63,9 +70,13 @@
           <time datetime={new Date(job.created_at * 1000).toISOString()}>{time(job)}</time>
         </div>
         {#if job.error}<p class="muted">{job.error}</p>{/if}
-        {#if job.logs.length}
-          <details><summary>Job log</summary><pre>{job.logs.join('\n')}</pre></details>
-        {/if}
+        <details ontoggle={event => { if (event.currentTarget.open) void loadLog(job.job_id); }}>
+          <summary>Job log</summary>
+          {#if logErrors[job.job_id]}<p role="alert">{logErrors[job.job_id]}</p>
+          {:else if logs[job.job_id]?.length}<pre>{logs[job.job_id].join('\n')}</pre>
+          {:else}<p class="muted">No log entries.</p>{/if}
+          {#if job.status === 'running'}<Button onclick={() => void loadLog(job.job_id)}>Refresh log</Button>{/if}
+        </details>
       </article>
     {/each}
   </div>

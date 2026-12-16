@@ -16,7 +16,6 @@ if [[ -e "$work/seed" || -e "$work/results" ]]; then
     exit 2
 fi
 mkdir "$work/results"
-export work
 cpu_limit=${NH_PROFILE_CPUS:-2}
 memory_limit=${NH_PROFILE_MEMORY:-1g}
 concurrency=${NH_PROFILE_CONCURRENCY:-4}

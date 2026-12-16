@@ -186,3 +186,37 @@ before starting the earlier image. Older images ignore vNext.2 reading
 state and the durable queue, and new work submitted while downgraded will
 use that older queue behavior. Remove `server.low_resource_mode` from the
 older image's YAML copy and keep the vNext.2 database backups.
+
+## vNext.3 search, indexing, and SSE
+
+The additive vNext.3 migration builds a trigram index from existing search
+documents and materializes normalized titles. The background indexer fills
+archive page counts, so a `pages` filter can omit entries whose page count
+is still pending. Back up `library.sqlite3` before upgrading. Previous images
+ignore the new search features and can keep updating the compatibility
+tables. Keep the vNext.3 backup if you will return to this version later.
+
+Linux uses archive directory notifications when available. Set
+`server.index_reconcile_seconds` to control full reconciliation and
+`server.index_poll_seconds` to control polling on systems where the watcher
+cannot start. Defaults are 1800 and 300 seconds. Low Resource Mode defaults
+to 3600 and 900 seconds unless explicitly configured.
+
+The browser listens on `{base_path}/_nh-local/api/events`. The server
+disables response buffering via `X-Accel-Buffering` and sends a heartbeat
+every 15 seconds. If a reverse proxy is configured to ignore this header,
+check the stream through that proxy and give its read timeout room for
+several heartbeats. The SPA falls back to adaptive polling. Legacy clients
+still use the REST routes and original default job logs. The same-origin
+queue and job endpoints accept `?logs=0` through `?logs=80`.
+
+Advanced searches support implicit or explicit uppercase AND, OR, unary NOT
+and parentheses. The following example is valid in Downloads → Advanced search.
+
+```text
+("field notes" OR atlas) AND language:japanese pages>=20 downloaded>=2025-01-01 NOT reading:completed
+```
+
+Use `collection:"Field notes"` or `collection:12` to scope a collection.
+Date filters use UTC calendar days. Save an expression to reuse it from the
+advanced search form.

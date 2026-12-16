@@ -315,6 +315,44 @@ class LibraryState:
                 raise ValueError("unknown collection action")
         return {"ok": True}
 
+    def saved_searches(self, _params):
+        with self.connect() as db:
+            return {"items": [dict(row) for row in db.execute(
+                "SELECT id,name,query,sort FROM saved_searches ORDER BY name_key,id LIMIT 100"
+            )]}
+
+    def update_searches(self, payload):
+        try:
+            from server.search_index import compile_filter, parse_advanced
+        except ModuleNotFoundError:
+            from search_index import compile_filter, parse_advanced
+        action = payload.get("action")
+        with self.connect() as db:
+            if action == "delete":
+                db.execute("DELETE FROM saved_searches WHERE id=?", (integer(payload.get("id")),))
+                return {"ok": True}
+            name, query, sort = (payload.get(field) for field in ("name", "query", "sort"))
+            if (action != "save" or not isinstance(name, str) or not 1 <= len(name.strip()) <= 80
+                    or not isinstance(query, str) or not query.strip() or sort not in ("relevance", "downloaded", "id")):
+                raise ValueError("invalid saved search")
+            nodes = [parse_advanced(query)]
+            while nodes:
+                kind, *args = nodes.pop()
+                if kind == "filter":
+                    compile_filter(*args)
+                elif kind in ("AND", "OR", "NOT"):
+                    nodes.extend(args)
+            name = name.strip()
+            db.execute("BEGIN IMMEDIATE")
+            saved = db.execute("""INSERT INTO saved_searches(name,name_key,query,sort) SELECT ?,?,?,?
+                       WHERE (SELECT count(*) FROM saved_searches)<100
+                       OR EXISTS(SELECT 1 FROM saved_searches WHERE name_key=?)
+                       ON CONFLICT(name_key) DO UPDATE SET name=excluded.name,query=excluded.query,sort=excluded.sort""",
+                       (name, name.casefold(), query.strip(), sort, name.casefold()))
+            if not saved.rowcount:
+                raise ValueError("saved search limit reached")
+        return {"ok": True}
+
     def storage(self):
         with self.connect() as db:
             size, count = db.execute("SELECT bytes,items FROM indexed_storage WHERE id=1").fetchone()
@@ -326,7 +364,7 @@ class LibraryState:
             db_bytes += db_path.with_name(db_path.name + "-wal").stat().st_size
         except FileNotFoundError:
             pass
-        return {**cache, "available_bytes": shutil.disk_usage(db_path.parent).free, "library_bytes": size,
+        return {**cache, "indexer": self.library.indexer.metrics.copy(), "available_bytes": shutil.disk_usage(db_path.parent).free, "library_bytes": size,
                 "books": count, "database_bytes": db_bytes,
                 "cpu_seconds": usage.ru_utime + usage.ru_stime, "peak_rss_kib": usage.ru_maxrss,
                 "parallel": int(self.library.manager.env["NH_PARALLEL"]), "preload": self.preload,
@@ -352,6 +390,7 @@ class LibraryState:
                 if low:
                     self.library.indexer.scan_interval = max(self.library.indexer.scan_interval, 1800)
                     self.library.indexer.request_interval = max(self.library.indexer.request_interval, 2)
+                    self.library.indexer.poll_interval = max(self.library.indexer.poll_interval, 900)
                     settings = replace(settings, sweep_interval_seconds=max(settings.sweep_interval_seconds, 3600),
                                        eviction_batch_entries=min(settings.eviction_batch_entries, 64))
                 cache.settings = settings
@@ -403,6 +442,7 @@ class Maintenance:
                 if self.active != integer(payload.get("run")):
                     raise ValueError("maintenance task is no longer running")
                 self.stop.set()
+                self.state.library.events.publish("maintenance")
                 return {"ok": True}
             if self.worker and self.worker.is_alive():
                 raise ValueError("a maintenance task is already running")
@@ -431,6 +471,7 @@ class Maintenance:
             self.active = run
             self.worker = threading.Thread(target=self._run, args=(run, kind, ids), name="nh-maintenance", daemon=True)
             self.worker.start()
+            self.state.library.events.publish("maintenance")
         return {"id": run}
 
     def _integrity(self, key, full):
@@ -446,7 +487,16 @@ class Maintenance:
                 if not safe_member(member):
                     issues.append("unsafe member name or symlink")
                     continue
-                if member.is_dir() or Path(member.filename).suffix.lower() not in IMAGE_SUFFIXES:
+                if member.is_dir():
+                    continue
+                if Path(member.filename).suffix.lower() not in IMAGE_SUFFIXES:
+                    if full:
+                        if not supported(member, MAX_IMAGE_BYTES):
+                            issues.append("unsupported, encrypted, or oversized auxiliary member")
+                        else:
+                            with archive.open(member) as source:
+                                while not self.stop.is_set() and source.read(65536):
+                                    pass
                     continue
                 stem = Path(member.filename).stem
                 if not stem.isdecimal():
@@ -468,6 +518,11 @@ class Maintenance:
                 issues.append("missing pages")
             if not pages:
                 issues.append("no readable image pages")
+            else:
+                try:
+                    library.manager._validate_archive(archive, str(key), verify_crc=False)
+                except ValueError as exc:
+                    issues.append(str(exc))
             return ", ".join(dict.fromkeys(issues))
 
     def _archive_ids(self, run):
@@ -508,7 +563,8 @@ class Maintenance:
         if path.is_symlink():
             raise ValueError("backup directory is a symlink")
         backup = path / f"library-{time.time_ns()}.sqlite3"
-        descriptor = os.open(backup, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        temporary = backup.with_suffix(".tmp")
+        descriptor = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         os.close(descriptor)
 
         def cancelled(*_):
@@ -516,7 +572,7 @@ class Maintenance:
                 raise InterruptedError("backup cancelled")
 
         try:
-            target = sqlite3.connect(backup)
+            target = sqlite3.connect(temporary)
             try:
                 with self.connect() as source:
                     source.backup(target, pages=128, progress=cancelled, sleep=.05)
@@ -524,8 +580,9 @@ class Maintenance:
                     raise ValueError("backup integrity check failed")
             finally:
                 target.close()
+            os.replace(temporary, backup)
         except BaseException:
-            backup.unlink(missing_ok=True)
+            temporary.unlink(missing_ok=True)
             raise
         for old in sorted(path.glob("library-*.sqlite3"), reverse=True)[5:]:
             old.unlink()
@@ -589,6 +646,7 @@ class Maintenance:
             with self.connect() as db:
                 db.execute("UPDATE maintenance_runs SET status=?,finished_at=? WHERE id=?",
                            ("cancelled" if self.stop.is_set() else status, time.time(), run))
+            self.state.library.events.publish("maintenance")
 
     def _record(self, run, gallery, reason):
         with self.connect() as db:
@@ -596,3 +654,5 @@ class Maintenance:
                 db.execute("INSERT OR REPLACE INTO maintenance_results VALUES(?,?,?)", (run, gallery, reason))
             db.execute("""UPDATE maintenance_runs SET cursor=?,checked=checked+1,issue_count=issue_count+? WHERE id=?""",
                        (gallery, int(bool(reason)), run))
+        if reason or gallery % 20 == 0:
+            self.state.library.events.publish("maintenance")

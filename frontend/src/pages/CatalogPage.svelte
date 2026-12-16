@@ -6,6 +6,7 @@
   import { classify, directories, urlWith, withBase } from '../app/paths';
   import { navigate } from '../app/router.svelte';
   import { downloads, stateFor } from '../features/downloads.svelte';
+  import AdvancedSearch from '../components/AdvancedSearch.svelte';
   import GalleryGrid from '../components/GalleryGrid.svelte';
   import Button from '../components/ui/Button.svelte';
   import Badge from '../components/ui/Badge.svelte';
@@ -20,6 +21,7 @@
   let { path, params }: { path: string; params: URLSearchParams } = $props();
   let info = $derived(classify(path));
   let query = $derived(params.get('q') ?? '');
+  let advanced = $derived(info.local && info.search && params.get('advanced') === '1');
   let sorting = $derived(params.get('sort') || (info.directory ? 'count' : info.search ? (info.local ? 'relevance' : 'recent') : info.taxonomy ? (info.local ? 'id' : 'recent') : info.local ? 'downloaded' : 'recent'));
   let page = $derived(Number(params.get('page')) || 1);
   let drawLimit = $derived(Math.max(1, Math.min(50, Math.trunc(Number(params.get('limit'))) || 5)));
@@ -52,11 +54,11 @@
   }
 
   function pageUrl(next: number) {
-    return urlWith(info.path === '/' ? '/' : info.path + '/', { q: query, sort: params.get('sort') ?? undefined, page: next });
+    return urlWith(info.path === '/' ? '/' : info.path + '/', { q: query, sort: params.get('sort') ?? undefined, page: next, advanced: advanced ? 1 : undefined });
   }
 
   function sortBy(sort: string) {
-    navigate(urlWith(info.path + (info.path === '/' ? '' : '/'), { q: query, sort }));
+    navigate(urlWith(info.path + (info.path === '/' ? '' : '/'), { q: query, sort, advanced: advanced ? 1 : undefined }));
   }
 
   function shuffle() {
@@ -75,7 +77,7 @@
   }
 
   $effect(() => {
-    const key = { path: info.path, q: query, page, sort: sorting, limit: info.random ? drawLimit : undefined };
+    const key = { path: info.path, q: query, page, sort: sorting, limit: info.random ? drawLimit : undefined, advanced: advanced ? 1 : undefined };
     if (info.local) void downloads.deletionVersion;
     const controller = new AbortController();
     if (gridKey !== previousKey) {
@@ -123,6 +125,13 @@
     </div>
   {/if}
 </div>
+
+{#if info.local && (info.search || info.path === '/downloads')}
+  <p class="advanced-link"><a href={withBase(urlWith('/downloads/search/', {q:query, advanced:advanced ? undefined : 1}))}>
+    {advanced ? 'Basic search' : 'Advanced search'}
+  </a></p>
+{/if}
+{#if advanced}<AdvancedSearch {query} sort={sorting} />{/if}
 
 {#snippet filters(selection?: Snippet)}
   <div class="filters">
@@ -181,6 +190,7 @@
 {#if result}<Pagination page={result.page} pages={result.pages} url={pageUrl} />{/if}
 
 <style>
+  .advanced-link { margin-bottom: var(--space-3); color: var(--brand); }
   .breadcrumb { display: inline-flex; align-items: center; gap: var(--space-2); margin-bottom: var(--space-3); color: var(--brand); font-size: var(--text-sm); }
   .page-heading { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: var(--space-3); margin-bottom: var(--space-5); }
   .page-heading div { min-width: 0; }

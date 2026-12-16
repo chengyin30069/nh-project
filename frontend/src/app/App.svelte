@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { classify, withoutBase } from './paths';
   import { installRouter, route } from './router.svelte';
-  import { downloads, refreshQueue } from '../features/downloads.svelte';
+  import { downloads, watchEvents } from '../features/downloads.svelte';
   import { syncPreferences } from '../features/preferences.svelte';
   import Layout from '../components/Layout.svelte';
   import CatalogPage from '../pages/CatalogPage.svelte';
@@ -22,17 +22,11 @@
   onMount(() => {
     const removeRouter = installRouter();
     const removePreferences = syncPreferences();
-    const controller = new AbortController();
-    function poll() { if (!document.hidden) void refreshQueue(controller.signal); }
-    poll();
-    const interval = setInterval(poll, 3000);
-    document.addEventListener('visibilitychange', poll);
+    const removeEvents = watchEvents();
     return () => {
       removeRouter();
       removePreferences();
-      controller.abort();
-      clearInterval(interval);
-      document.removeEventListener('visibilitychange', poll);
+      removeEvents();
     };
   });
 </script>
@@ -45,7 +39,7 @@
   {@const id = current.gallery[1]}
   {@const page = current.gallery[2]}
   {#await reader()}{@render loading()}
-  {:then module}<module.default {id} {page} />
+  {:then module}<module.default {id} {page} entry={params.get('entry') ?? undefined} />
   {:catch}<ErrorState message="The reader could not be loaded." retry={() => location.reload()} />{/await}
 {:else}
   <Layout {path} query={current.search ? params.get('q') ?? '' : ''}>

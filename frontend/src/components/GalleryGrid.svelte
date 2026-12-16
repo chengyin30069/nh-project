@@ -3,7 +3,7 @@
   import type { Snippet } from 'svelte';
   import { Download, MousePointer2, Trash2, X } from 'lucide-svelte';
   import type { Gallery } from '../api/types';
-  import { applyBatch, downloads, refreshStatuses, stateFor } from '../features/downloads.svelte';
+  import { applyBatch, downloads, watchStatuses, stateFor } from '../features/downloads.svelte';
   import { marquee } from '../features/marquee';
   import { preferences, setGalleryColumns } from '../features/preferences.svelte';
   import { eligible } from '../features/selection';
@@ -90,27 +90,7 @@
     }
   }
 
-  $effect(() => {
-    const ids = [...new Set(items.map(item => item.id))];
-    if (!ids.length) return;
-    const controller = new AbortController();
-    let pending = false;
-    async function sync() {
-      if (document.hidden || pending) return;
-      pending = true;
-      try {
-        for (let index = 0; index < ids.length && !controller.signal.aborted; index += 100) {
-          await refreshStatuses(ids.slice(index, index + 100), controller.signal);
-        }
-      } catch (error) {
-        if (!controller.signal.aborted) console.warn('Gallery status refresh failed', error);
-      } finally {
-        pending = false;
-      }
-    }
-    const interval = setInterval(sync, 3000);
-    return () => { controller.abort(); clearInterval(interval); };
-  });
+  $effect(() => watchStatuses([...new Set(items.map(item => item.id))]));
 </script>
 
 <svelte:window onkeydown={key} />

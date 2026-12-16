@@ -81,6 +81,8 @@ The local browsing server is available at:
 http://127.0.0.1:8766/
 ```
 
+For the Python backend outside Docker, install `requirements-server.txt`.
+
 The Svelte catalog uses the same routes for the upstream catalog, downloaded
 galleries, taxonomy directories, gallery details and the reader. Downloaded
 galleries use the local CBZ. Other galleries use the temporary preview cache. Local pages are read directly from the CBZ.
@@ -91,7 +93,9 @@ of the image turn pages.
 Search results and classifications can switch between **All galleries** and
 **Downloaded**. Local search matches all query concepts. Quotes preserve a
 phrase, configured aliases provide alternatives, and Latin spelling
-correction applies if a concept has no literal match. The SQLite catalog returns
+correction applies if a concept has no literal match. **Advanced search** in
+Downloads accepts Boolean expressions and language, page count, date, reading,
+and collection filters. Search expressions can be saved. The SQLite catalog returns
 50 galleries per page. Adjust **Covers per row** to change the cover size. The
 setting is saved per deployment path. **Random downloads** draws five galleries
 by default and lets you choose a new count before shuffling.

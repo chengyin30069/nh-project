@@ -10,6 +10,10 @@ server:
   library_port: 8766
   # Public URL prefix when served behind a path-based reverse proxy.
   base_path: "/nh"
+  # Optional. Low Resource Mode defaults to 8 download connections unless download.parallel is set.
+  # low_resource_mode: true
+  # index_reconcile_seconds: 1800
+  # index_poll_seconds: 300
   allowed_networks:
     - "127.0.0.1/32"
     - "192.168.50.0/24"
@@ -44,6 +48,3 @@ cache:
   access_flush_interval_seconds: 30
   eviction_batch_entries: 128
   min_free_bytes: 67108864
-
-# Set server.low_resource_mode to true and omit download.parallel to use
-# eight download connections by default. Explicit limits take precedence.

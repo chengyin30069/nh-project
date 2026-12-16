@@ -38,7 +38,7 @@ test('reading progress, bookmarks, collections, and storage controls', async ({ 
   await page.getByRole('button', {name:'Low Resource Mode'}).click();
   await expect(page.getByLabel('Download connections')).toHaveValue('8');
   await page.goto('reading/');
-  await expect(page.getByRole('link', {name:'Resume reading'})).toBeVisible();
+  await expect(page.locator('main a[href="/nh/g/' + id + '/3/"]')).toBeVisible();
   for (const [width,height] of [[1920,1080],[1280,720],[768,1024],[390,844]]) {
     await page.setViewportSize({width,height});
     for (const path of ['reading/', 'collections/', 'settings/', 'g/' + id + '/3/']) {

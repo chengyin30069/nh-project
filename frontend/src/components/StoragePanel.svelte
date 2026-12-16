@@ -1,5 +1,6 @@
 <script lang="ts">
   import { HardDrive } from 'lucide-svelte';
+  import { downloads } from '../features/downloads.svelte';
   import { api } from '../api/client';
   import type { MaintenanceTask, PageResult, StorageStatus } from '../api/types';
   import Button from './ui/Button.svelte';
@@ -49,7 +50,11 @@
   });
 
   $effect(() => {
-    const active = tasks.some(task => task.status === 'running') ||
+    if (downloads.streaming && downloads.maintenance) tasks = downloads.maintenance;
+  });
+
+  $effect(() => {
+    const active = (!downloads.streaming && tasks.some(task => task.status === 'running')) ||
       (storage && poolKeys.some(pool => storage?.pools[pool].running));
     if (!active) return;
     const timer = setInterval(() => void refresh(), 2500);

@@ -40,6 +40,7 @@ export interface Catalog {
 
 export interface GalleryPage {
   number: string;
+  entry?: number;
   image: string;
   thumbnail: string;
 }
@@ -57,6 +58,8 @@ export interface GalleryDetail {
 
 export interface Reader {
   id: string;
+  entry: number;
+  duplicateImages: Record<number, string>;
   page: string;
   pages: string[];
   preview: boolean;

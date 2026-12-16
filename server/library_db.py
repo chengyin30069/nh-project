@@ -5,6 +5,8 @@ from __future__ import annotations
 import html
 import json
 import os
+import select
+import socket
 import re
 import sqlite3
 import threading
@@ -13,11 +15,15 @@ from pathlib import Path
 from typing import Callable
 
 try:
-    from server.archive import cover_html
-    from server.search import normalize, words, load_aliases, query_concepts, spelling_limit, close_spelling
+    from server.archive import archive_details, cover_html
+    from server.watch import ArchiveWatch
+    from server.search import normalize, words, load_aliases
+    from server.search_index import SearchIndex, escaped, initialize as initialize_search
 except ModuleNotFoundError:
-    from archive import cover_html
-    from search import normalize, words, load_aliases, query_concepts, spelling_limit, close_spelling
+    from archive import archive_details, cover_html
+    from watch import ArchiveWatch
+    from search import normalize, words, load_aliases
+    from search_index import SearchIndex, escaped, initialize as initialize_search
 
 
 GALLERY_TYPES = ("tag", "artist", "character", "parody", "group", "language", "category")
@@ -118,14 +124,16 @@ class LibraryDatabase:
         self._write_lock = threading.RLock()
         alias_path = Path(os.environ.get("NH_SEARCH_ALIASES_FILE", str(storage_dir / ".nh-local" / "search-aliases.yaml")))
         self.search_aliases = load_aliases(alias_path)
+        self.search_index = SearchIndex(self.search_aliases)
         self._initialize()
 
     def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(self.path, timeout=30, factory=ClosingConnection)
+        connection = sqlite3.connect(self.path, timeout=5, factory=ClosingConnection)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys=ON")
-        connection.execute("PRAGMA busy_timeout=30000")
+        connection.execute("PRAGMA busy_timeout=5000")
         connection.create_function("nh_alias_slug", 1, alias_slug, deterministic=True)
+        connection.create_function("nh_normalize", 1, normalize, deterministic=True)
         return connection
 
     def _initialize(self) -> None:
@@ -227,6 +235,7 @@ class LibraryDatabase:
                 );
                 CREATE INDEX IF NOT EXISTS search_terms_gallery ON gallery_search_terms(gallery_id);
             """)
+            initialize_search(db)
             for row in db.execute("SELECT id FROM galleries WHERE id NOT IN (SELECT gallery_id FROM gallery_search)").fetchall():
                 self._update_search(db, row[0])
 
@@ -244,6 +253,9 @@ class LibraryDatabase:
         db.execute("INSERT OR REPLACE INTO gallery_search VALUES(?,?)", (gallery_id, document))
         db.execute("DELETE FROM gallery_search_terms WHERE gallery_id=?", (gallery_id,))
         db.executemany("INSERT INTO gallery_search_terms VALUES(?,?)", ((term, gallery_id) for term in words(document)))
+        db.execute("""INSERT OR REPLACE INTO gallery_normalized_titles
+                     SELECT id,nh_normalize(title_english),nh_normalize(title_japanese),nh_normalize(title_pretty)
+                     FROM galleries WHERE id=?""", (gallery_id,))
 
     @staticmethod
     def archive_source(archive: Path) -> str:
@@ -273,7 +285,8 @@ class LibraryDatabase:
         gallery_id = archive.stem
         if not archive.is_file() or not gallery_id.isdigit():
             raise FileNotFoundError(archive)
-        source = self.archive_source(archive)
+        info = archive.stat()
+        source, count = archive_details(archive, count_pages=True)
         parsed = metadata or parse_gallery_metadata(source, gallery_id)
         complete = parsed is not None
         if parsed is not None:
@@ -284,8 +297,30 @@ class LibraryDatabase:
                 parsed["cover_url"] = f"https:{cover_url}" if cover_url.startswith("//") else cover_url
         else:
             parsed = fallback_gallery_metadata(source, gallery_id)
+        if (current := archive.stat()).st_mtime_ns != info.st_mtime_ns or current.st_size != info.st_size:
+            raise OSError("archive changed while indexing")
         self.upsert_gallery(archive, parsed, complete=complete, source=source_name if complete else "fallback")
+        if count is not None:
+            self.set_page_count(gallery_id, info, count)
         return "complete" if complete else "pending"
+
+    def set_page_count(self, gallery_id, info, count):
+        with self._connect() as db:
+            db.execute("""INSERT OR REPLACE INTO gallery_page_counts SELECT id,?,?,?
+                       FROM galleries WHERE id=? AND archive_mtime_ns=? AND archive_size=?""",
+                       (count, info.st_mtime_ns, info.st_size, int(gallery_id), info.st_mtime_ns, info.st_size))
+
+    def missing_page_counts(self):
+        with self._connect() as db:
+            return {row[0] for row in db.execute("""SELECT g.id FROM galleries g
+                LEFT JOIN gallery_page_counts p ON p.gallery_id=g.id
+                WHERE p.gallery_id IS NULL OR p.archive_mtime_ns!=g.archive_mtime_ns OR p.archive_size!=g.archive_size""")}
+
+    def archive_has_page_count(self, archive):
+        with self._connect() as db:
+            return db.execute("""SELECT 1 FROM gallery_page_counts p JOIN galleries g ON g.id=p.gallery_id
+                              WHERE p.gallery_id=? AND p.archive_mtime_ns=g.archive_mtime_ns AND p.archive_size=g.archive_size""",
+                              (int(archive.stem),)).fetchone() is not None
 
     def upsert_gallery(
         self,
@@ -581,86 +616,27 @@ class LibraryDatabase:
         with self._connect() as db:
             return [self._record(row) for row in db.execute("SELECT * FROM galleries ORDER BY random() LIMIT ?", (limit,))]
 
-    def search(self, query: str, *, page: int = 1, per_page: int = 25, sort: str = "relevance") -> tuple[list[dict[str, object]], int]:
+    def search(self, query: str, *, page: int = 1, per_page: int = 25, sort: str = "relevance",
+               advanced: bool = False) -> tuple[list[dict[str, object]], int]:
         query = query.strip()
         if not query:
             return self.downloaded(page=page, per_page=per_page, sort="id" if sort == "relevance" else sort)
-        concepts = query_concepts(query, self.search_aliases)
-        concept_matches: list[set[str]] = []
-        with self._connect() as db:
-            for literals, fuzzy in concepts:
-                patterns = ["%" + self._escape_like(term) + "%" for term in sorted(literals)]
-                exact_sql = " OR ".join("document LIKE ? ESCAPE '\\'" for _ in patterns)
-                exact_exists = bool(db.execute(
-                    f"SELECT 1 FROM gallery_search WHERE {exact_sql} LIMIT 1", patterns
-                ).fetchone())
-                matches: set[str] = set()
-                if not exact_exists:
-                    for term in fuzzy:
-                        limit = spelling_limit(term)
-                        if not limit:
-                            continue
-                        vocabulary = [row[0] for row in db.execute(
-                            "SELECT DISTINCT term FROM gallery_search_terms WHERE length(term) BETWEEN ? AND ?",
-                            (len(term) - limit, len(term) + limit),
-                        )]
-                        for distance in range(1, limit + 1):
-                            closest = {word for word in vocabulary if close_spelling(term, word, distance)}
-                            if closest:
-                                matches.update(closest)
-                                break
-                concept_matches.append(matches)
-
-        conditions: list[str] = []
-        condition_params: list[object] = []
-        scores: list[str] = []
-        score_params: list[object] = []
-        for (literals, _fuzzy), matches in zip(concepts, concept_matches):
-            literal_conditions = []
-            literal_scores = []
-            for term in sorted(literals):
-                pattern = "%" + self._escape_like(term) + "%"
-                literal_conditions.append("s.document LIKE ? ESCAPE '\\'")
-                condition_params.append(pattern)
-                literal_scores.append(
-                    "CASE WHEN nh_normalize(g.title_english)=? OR nh_normalize(g.title_japanese)=? "
-                    "OR nh_normalize(g.title_pretty)=? THEN 100 "
-                    "WHEN nh_normalize(g.title_english) LIKE ? ESCAPE '\\' "
-                    "OR nh_normalize(g.title_japanese) LIKE ? ESCAPE '\\' "
-                    "OR nh_normalize(g.title_pretty) LIKE ? ESCAPE '\\' THEN 60 "
-                    "WHEN s.document LIKE ? ESCAPE '\\' THEN 30 ELSE 0 END"
-                )
-                score_params.extend((term, term, term, pattern, pattern, pattern, pattern))
-            match_condition = ""
-            if matches:
-                placeholders = ",".join("?" for _ in matches)
-                match_condition = f"g.id IN (SELECT gallery_id FROM gallery_search_terms WHERE term IN ({placeholders}))"
-                condition_params.extend(sorted(matches))
-                literal_scores.append(f"CASE WHEN {match_condition} THEN 10 ELSE 0 END")
-                score_params.extend(sorted(matches))
-            conditions.append("(" + " OR ".join(literal_conditions + ([match_condition] if match_condition else [])) + ")")
-            scores.append(literal_scores[0] if len(literal_scores) == 1 else "max(" + ",".join(literal_scores) + ")")
-
-        score_sql = "+".join(scores) or "0"
         order = "relevance DESC,g.id DESC" if sort == "relevance" else self.sort_order(sort)
-        from_where = (
-            "FROM galleries g JOIN gallery_search s ON s.gallery_id=g.id "
-            f"WHERE {' AND '.join(conditions) or '0'}"
-        )
-        sql = f"SELECT g.*,({score_sql}) AS relevance {from_where} ORDER BY {order}"
         with self._connect() as db:
-            db.create_function("nh_normalize", 1, normalize, deterministic=True)
-            # Counting does not need to evaluate relevance or sort the candidates.
-            total = int(db.execute(f"SELECT count(*) {from_where}", condition_params).fetchone()[0])
+            # Use one read snapshot for exact-first spelling, count and results.
+            db.execute("BEGIN")
+            conditions, args, score, score_args = self.search_index.query(db, query, advanced)
+            base = "FROM galleries g JOIN gallery_search s ON s.gallery_id=g.id"
+            total = int(db.execute(f"SELECT count(*) {base} WHERE {conditions}", args).fetchone()[0])
             rows = db.execute(
-                f"{sql} LIMIT ? OFFSET ?",
-                (*score_params, *condition_params, per_page, (max(1, page) - 1) * per_page),
+                f"""SELECT g.*,({score}) AS relevance {base}
+                  LEFT JOIN gallery_normalized_titles n ON n.gallery_id=g.id
+                  WHERE {conditions} ORDER BY {order} LIMIT ? OFFSET ?""",
+                (*score_args, *args, per_page, (max(1, page) - 1) * per_page),
             ).fetchall()
         return [self._record(row) for row in rows], total
 
-    @staticmethod
-    def _escape_like(term: str) -> str:
-        return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    _escape_like = staticmethod(escaped)
 
     def taxonomy(
         self, taxonomy_type: str, slug: str, *, page: int = 1, per_page: int = 25, sort: str = "id"
@@ -757,7 +733,7 @@ class LibraryDatabase:
 
 
 class LibraryIndexer:
-    """Non-blocking, resumable archive scanner with rate-limited remote repair."""
+    """A single event-driven indexer with bounded notifications and reconciliation."""
 
     def __init__(
         self,
@@ -766,59 +742,206 @@ class LibraryIndexer:
         *,
         autostart: bool = True,
         request_interval: float = 1.0,
-        scan_interval: float = 300,
+        scan_interval: float = 1800,
+        poll_interval: float = 300,
+        gallery_lock=None,
     ) -> None:
         self.database = database
         self.fetch_metadata = fetch_metadata
         self.request_interval = request_interval
+        if scan_interval <= 0 or poll_interval <= 0:
+            raise ValueError("archive indexing intervals must be positive")
         self.scan_interval = scan_interval
+        self.poll_interval = poll_interval
+        self.gallery_lock = gallery_lock
         self.stop_event = threading.Event()
-        self.wake_event = threading.Event()
-        self.worker: threading.Thread | None = None
+        self.lock = threading.Lock()
+        self.pending = set()
+        self.full_scan = True
+        self.worker = None
+        self.reader = self.writer = None
+        self.metrics = dict.fromkeys(("full_scans", "archive_stats", "event_ids", "overflows", "repaired"), 0)
         if autostart:
             self.start()
 
     def start(self) -> None:
         if self.worker and self.worker.is_alive():
             return
+        self.reader, self.writer = socket.socketpair()
+        self.reader.setblocking(False)
+        self.writer.setblocking(False)
         self.worker = threading.Thread(target=self._loop, name="nh-library-indexer", daemon=True)
         self.worker.start()
 
     def wake(self) -> None:
-        self.wake_event.set()
+        if self.writer is not None:
+            try:
+                self.writer.send(b"x")
+            except (BlockingIOError, OSError):
+                pass
+
+    def notify(self, gallery_id: str) -> None:
+        with self.lock:
+            if len(self.pending) >= 1024:
+                self.metrics["overflows"] += 1
+                self.full_scan = True
+                self.pending.clear()
+            self.pending.add(gallery_id)
+        self.wake()
+
+    def close(self):
+        self.stop_event.set()
+        self.wake()
+        if self.worker:
+            self.worker.join(timeout=5)
+        for descriptor in (self.reader, self.writer):
+            if descriptor is not None:
+                descriptor.close()
+
+    def _index(self, archive, known_stamp=None, needs_count=False):
+        try:
+            info = archive.lstat()
+            self.metrics["archive_stats"] += 1
+        except FileNotFoundError:
+            if known_stamp is None:
+                self.database.delete_gallery(archive.stem)
+            return
+        if not archive.is_file() or archive.is_symlink():
+            return
+        if known_stamp is None:
+            changed = self.database.archive_needs_index(archive)
+            needs_count = not changed and not self.database.archive_has_page_count(archive)
+        else:
+            changed = known_stamp != (info.st_mtime_ns, info.st_size)
+        if changed:
+            self.database.index_archive(archive)
+        elif needs_count:
+            _source, count = archive_details(archive, count_pages=True, read_cover=False)
+            if count is not None:
+                self.database.set_page_count(archive.stem, info, count)
+
+    def _visit(self, archive, known_stamp=None, needs_count=False):
+        try:
+            if self.gallery_lock is not None:
+                with self.gallery_lock(archive.stem):
+                    self._index(archive, known_stamp, needs_count)
+            else:
+                self._index(archive, known_stamp, needs_count)
+        except Exception as exc:
+            print(f"library index failed for {archive.stem}: {type(exc).__name__}: {exc}", flush=True)
 
     def index_now(self, *, repair_remote: bool = True) -> None:
-        self.database.reconcile_missing_archives()
+        self.metrics["full_scans"] += 1
         known = self.database.archive_stamps()
-        for archive in sorted(self.database.storage_dir.glob("*.cbz"), key=lambda item: int(item.stem) if item.stem.isdigit() else -1, reverse=True):
-            if not archive.stem.isdigit():
-                continue
-            stat = archive.stat()
-            if known.get(int(archive.stem)) != (stat.st_mtime_ns, stat.st_size):
-                try:
-                    self.database.index_archive(archive)
-                except Exception as exc:  # noqa: BLE001 - one archive must not block the remaining library.
-                    print(f"library index failed for {archive.stem}: {type(exc).__name__}: {exc}", flush=True)
+        unknown = self.database.missing_page_counts()
+        with os.scandir(self.database.storage_dir) as entries:
+            paths = [(int(entry.name[:-4]), Path(entry.path)) for entry in entries
+                     if re.fullmatch(r"[0-9]{1,18}\.cbz", entry.name) and entry.is_file(follow_symlinks=False)]
+        for key, archive in sorted(paths, reverse=True):
+            if self.stop_event.is_set():
+                return
+            self._visit(archive, known.pop(key, (-1, -1)), key in unknown)
+        for gallery_id in known:
+            if self.stop_event.is_set():
+                return
+            self._visit(self.database.storage_dir / f"{gallery_id}.cbz")
         if repair_remote:
-            for gallery_id in self.database.pending_ids():
-                archive = self.database.storage_dir / f"{gallery_id}.cbz"
-                if not archive.exists():
-                    continue
-                try:
-                    metadata = self.fetch_metadata(gallery_id)
+            # The foreground CLI explicitly requests a repair pass.
+            while self._repair_batch(limit=32):
+                if self.stop_event.is_set():
+                    break
+
+    def _repair_batch(self, limit=8):
+        with self.database._connect() as db:
+            rows = db.execute("""SELECT g.id FROM galleries g LEFT JOIN metadata_repair m ON m.gallery_id=g.id
+                WHERE g.metadata_status='pending' AND coalesce(m.retry_at,0)<=? ORDER BY g.id DESC LIMIT ?""",
+                              (time.time(), limit)).fetchall()
+        for (key,) in rows:
+            if self.stop_event.is_set():
+                return False
+            gallery_id = str(key)
+            archive = self.database.storage_dir / f"{gallery_id}.cbz"
+            try:
+                if not archive.is_file():
+                    raise FileNotFoundError(gallery_id)
+                metadata = self.fetch_metadata(gallery_id)
+                if self.stop_event.is_set():
+                    return False
+                if self.gallery_lock is not None:
+                    with self.gallery_lock(gallery_id):
+                        self.database.index_archive(archive, metadata=metadata, source_name="upstream")
+                else:
                     self.database.index_archive(archive, metadata=metadata, source_name="upstream")
-                except Exception as exc:  # noqa: BLE001 - leave the row resumably pending.
-                    print(f"library index pending for {gallery_id}: {exc}", flush=True)
-                if self.stop_event.wait(self.request_interval):
-                    return
+                with self.database._connect() as db:
+                    db.execute("DELETE FROM metadata_repair WHERE gallery_id=?", (key,))
+                self.metrics["repaired"] += 1
+            except Exception as exc:
+                # Record the failure type without request headers or exception bodies.
+                with self.database._connect() as db:
+                    row = db.execute("SELECT attempts FROM metadata_repair WHERE gallery_id=?", (key,)).fetchone()
+                    attempts = min(row[0] + 1 if row else 1, 12)
+                    db.execute("INSERT OR REPLACE INTO metadata_repair VALUES(?,?,?,?)",
+                               (key, attempts, time.time() + min(3600, 2**attempts * 10), type(exc).__name__))
+            if self.stop_event.wait(self.request_interval):
+                return False
+        return len(rows) == limit
 
     def _loop(self) -> None:
-        while not self.stop_event.is_set():
-            try:
-                self.index_now()
-            except Exception as exc:  # noqa: BLE001 - keep the server available if indexing fails.
-                if not self.database.storage_dir.exists():
-                    return
-                print(f"library indexer failed: {exc}", flush=True)
-            self.wake_event.wait(self.scan_interval)
-            self.wake_event.clear()
+        watch = None
+        next_scan = next_repair = 0
+        try:
+            while not self.stop_event.is_set():
+                now = time.monotonic()
+                with self.lock:
+                    scan, self.full_scan = self.full_scan or now >= next_scan, False
+                    events, self.pending = self.pending, set()
+                if scan:
+                    if watch is None:
+                        try:
+                            watch = ArchiveWatch(self.database.storage_dir)
+                        except OSError:
+                            pass
+                    try:
+                        self.index_now(repair_remote=False)
+                        next_scan = time.monotonic() + (self.scan_interval if watch else self.poll_interval)
+                    except (OSError, sqlite3.Error) as exc:
+                        print(f"library reconciliation failed: {type(exc).__name__}", flush=True)
+                        next_scan = time.monotonic() + 10
+                for gallery_id in events:
+                    if self.stop_event.is_set():
+                        return
+                    self.metrics["event_ids"] += 1
+                    self._visit(self.database.storage_dir / f"{gallery_id}.cbz")
+                if events or now >= next_repair:
+                    try:
+                        more = self._repair_batch()
+                    except (OSError, sqlite3.Error):
+                        more = False
+                    next_repair = time.monotonic() + (2 if more else 60)
+                descriptors = [self.reader]
+                if watch is not None:
+                    descriptors.append(watch.fd)
+                ready, *_ = select.select(descriptors, [], [], max(0, min(next_scan, next_repair) - time.monotonic()))
+                if self.reader in ready:
+                    try:
+                        self.reader.recv(4096)
+                    except BlockingIOError:
+                        pass
+                if watch is not None and watch.fd in ready:
+                    try:
+                        ids, overflow = watch.read()
+                    except OSError:
+                        ids, overflow = set(), True
+                    if overflow:
+                        self.metrics["overflows"] += 1
+                        watch.close()
+                        watch = None
+                        next_scan = 0
+                    with self.lock:
+                        self.pending.update(ids)
+                        if len(self.pending) > 1024:
+                            self.pending.clear()
+                            self.full_scan = True
+        finally:
+            if watch is not None:
+                watch.close()

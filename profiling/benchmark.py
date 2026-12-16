@@ -8,24 +8,28 @@ import math
 import os
 import platform
 import random
+import re
 import shutil
 import sqlite3
 import struct
 import subprocess
 import sys
+import threading
 import time
 import zipfile
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection, HTTPException
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from statistics import median
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
+from urllib.request import urlopen
 
 WORK = Path("/work")
 SEED = WORK / "seed"
 PORT = 18766
+MOCK_PORT = 18767
 PREFIX = "/nh"
 API = "/_nh-local/api"
 IDS = list(range(2000, 2050))
@@ -82,17 +86,22 @@ def prepare():
                 archive.write(art / f"{page}.png", f"{page}.png")
         os.utime(path, (1_700_000_000 + number,) * 2)
         db.index_archive(path)
+    template = library / f"{IDS[-1]}.cbz"
+    template_stat = template.stat()
+    for number in range(30000, 59950):
+        (library / f"{number}.cbz").hardlink_to(template)
     with db._connect() as connection:
         rows = ((number, f"Atlas Field Notes {number}", "森の地図", "島嶼步道")
-                for number in range(30000, 60000))
+                for number in range(30000, 59950))
         connection.executemany("""INSERT INTO galleries(id,title_english,title_japanese,title_pretty,
             downloaded_at,archive_mtime_ns,archive_size,metadata_status,metadata_source,indexed_at)
-            VALUES(?,?,?,?,100,0,0,'complete','fixture',0)""", rows)
+            VALUES(?,?,?,?,100,?,?,'complete','fixture',0)""",
+            ((*row, template_stat.st_mtime_ns, template_stat.st_size) for row in rows))
         connection.execute("""INSERT INTO gallery_search(gallery_id,document)
             SELECT id,lower(title_english)||' '||title_japanese||' '||title_pretty FROM galleries WHERE id>=30000""")
         connection.executemany("INSERT INTO gallery_search_terms VALUES(?,?)",
                                ((term, number) for term in ("atlas", "field", "notes", "森の地図", "島嶼步道")
-                                for number in range(30000, 60000)))
+                                for number in range(30000, 59950)))
     with db._connect() as connection:
         connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     for root, count, size in (("proxy", 1000, 4096), ("html", 350, 1024),
@@ -113,6 +122,35 @@ def prepare():
     (SEED / "manifest.json").write_text(json.dumps({"physical_archives": len(IDS), "pages_per_archive": PAGES,
         "metadata_counts": [15000, 30000], "cache_seed_entries": 4000, "seed": 837426,
         "png_dimensions": [320, 240], "archive_compression": "deflated"}, indent=2) + "\n")
+
+
+def serve_mock():
+    class MockHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            path = urlsplit(self.path).path
+            if image := re.fullmatch(r"/blob/([0-9]+)", path):
+                data = (SEED / "art" / f"{image[1]}.png").read_bytes()
+                content_type = "image/png"
+            elif gallery := re.fullmatch(r"/api/v2/galleries/([0-9]+)", path):
+                data = json.dumps(metadata(int(gallery[1]))).encode()
+                content_type = "application/json; charset=utf-8"
+            else:
+                data = b"<html><body><p>Synthetic upstream</p></body></html>"
+                content_type = "text/html; charset=utf-8"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Content-Type", content_type)
+            self.end_headers()
+            self.wfile.write(data)
+
+    with ThreadingHTTPServer(("127.0.0.1", MOCK_PORT), MockHandler) as server:
+        print("ready", flush=True)
+        server.serve_forever()
 
 
 def serve(storage, instrument=False):
@@ -144,15 +182,26 @@ def serve(storage, instrument=False):
             pass
 
         def _fetch_nhentai(self, path):
-            number = int(path.split("?")[0].rstrip("/").rsplit("/", 1)[-1])
-            return Response(json.dumps(metadata(number)).encode(), "application/json", "utf-8", 200, path)
+            url = f"http://127.0.0.1:{MOCK_PORT}{path}"
+            if hasattr(self, "upstream"):
+                return self.upstream.get(url, {})
+            with urlopen(url, timeout=10) as response:
+                return Response(response.read(), response.headers["Content-Type"], "utf-8", response.status, path)
 
         def _fetch_cdn_image(self, remote_path, page_number):
-            return (SEED / "art" / f"{page_number}.png").read_bytes()
+            return self._fetch_nhentai(f"/blob/{page_number}").data
 
     env = {**os.environ, "NH_HTML_CACHE_MAX_BYTES": str(HTML_HIGH), "NH_PREVIEW_CACHE_MAX_BYTES": str(PREVIEW_HIGH)}
     manager = FixtureManager(storage_dir=storage, env=env, autostart=False)
     library = FixtureLibrary(manager, env=env, cache_autostart=True, index_autostart=False)
+    if hasattr(library, "upstream"):
+        def mock_host(url, _kind):
+            parsed = urlsplit(url)
+            if parsed.hostname != "127.0.0.1" or parsed.port != MOCK_PORT:
+                raise PermissionError("profiling uses the local mock only")
+            return "nhentai.net"
+        library.upstream._host = mock_host
+    library.indexer.start()
     manager.start()
     request_handler = handler(library, networks(["127.0.0.1/32"]), base_path=PREFIX)
 
@@ -163,7 +212,8 @@ def serve(storage, instrument=False):
         def do_GET(self):
             if self.path == "/profile-snapshot":
                 snapshot = getattr(library.cache, "snapshot", None)
-                self._send_json({"cache": snapshot() if snapshot else None, "logical_io_calls": counts})
+                self._send_json({"cache": snapshot() if snapshot else None, "logical_io_calls": counts,
+                                 "indexer": getattr(library.indexer, "metrics", None)})
             else:
                 super().do_GET()
 
@@ -206,7 +256,10 @@ def proc(pid):
 def cgroup():
     root = Path("/sys/fs/cgroup")
     result = {}
-    for name in ("cpu.stat", "memory.current", "memory.peak", "io.stat", "cpu.max", "memory.max"):
+    files = ("cpu.stat", "memory.current", "memory.peak", "io.stat", "cpu.max", "memory.max",
+             "cpuacct/cpuacct.usage", "cpu,cpuacct/cpuacct.usage", "memory/memory.usage_in_bytes",
+             "memory/memory.max_usage_in_bytes", "blkio/blkio.throttle.io_service_bytes")
+    for name in files:
         try:
             result[name] = (root / name).read_text().strip()
         except OSError:
@@ -220,28 +273,51 @@ def percentile(values, p):
 
 def run_trial(args):
     storage = WORK / f"{args.label}-{args.records}-{args.trial}"
-    shutil.copytree(SEED / "library", storage)
+
+    def copy_seed(source, target):
+        # Share the immutable archive inode across trials. SQLite and cache files
+        # receive their own copies. Package/delete workloads only touch new data.
+        if source.endswith(".cbz"):
+            return os.link(source, target)
+        return shutil.copy2(source, target)
+
+    shutil.copytree(SEED / "library", storage, copy_function=copy_seed)
     database = storage / ".nh-local" / "library.sqlite3"
     if args.records == 15000:
         with sqlite3.connect(database) as db:
             db.execute("PRAGMA foreign_keys=ON")
-            db.execute("DELETE FROM galleries WHERE id>=45000")
+            db.execute("DELETE FROM galleries WHERE id>=44950")
+        for number in range(44950, 59950):
+            (storage / f"{number}.cbz").unlink()
     command = [sys.executable, __file__, "serve", "--storage", str(storage)]
     if args.instrument:
         command.append("--instrument")
     output = Path(args.output)
     output.mkdir(parents=True, exist_ok=True)
     log = output / f"{args.label}-{args.records}-{args.trial}.log"
-    with log.open("w") as errors, subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors, text=True) as server:
+    started_at = time.perf_counter()
+    mock_command = [sys.executable, __file__, "mock"]
+    with log.open("w") as errors, subprocess.Popen(mock_command, stdout=subprocess.PIPE, stderr=errors, text=True) as mock, \
+            subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors, text=True) as server:
         try:
-            if server.stdout.readline().strip() != "ready":
+            if mock.stdout.readline().strip() != "ready":
+                raise RuntimeError(f"mock upstream failed; see {log}")
+            # Indexer diagnostics can be emitted before the listener is ready.
+            for line in server.stdout:
+                if line.strip() == "ready":
+                    break
+                errors.write(line)
+            else:
                 raise RuntimeError(f"fixture server failed; see {log}")
+            startup_seconds = time.perf_counter() - started_at
+            drain = threading.Thread(target=shutil.copyfileobj, args=(server.stdout, errors), daemon=True)
+            drain.start()
             # Each trial starts with a new app/seed cache. No OS page cache reset.
             report = {"label": args.label, "records": args.records, "trial": args.trial, "concurrency": args.concurrency,
                       "instrumented": args.instrument, "os_cache_reset": False,
                       "clock_ticks_per_second": os.sysconf("SC_CLK_TCK"), "platform": platform.platform(),
                       "fixture": json.loads((SEED / "manifest.json").read_text()),
-                      "storage_root": str(storage), "scenarios": {}}
+                      "storage_root": str(storage), "startup_seconds": startup_seconds, "scenarios": {}}
 
             def scenario(name, requests, concurrency=1, idle=0):
                 before = proc(server.pid)
@@ -272,7 +348,7 @@ def run_trial(args):
             searches = [PREFIX + API + "/catalog?" + urlencode({"path": "/downloads/search/", "q": q, "page": page})
                         for _ in range(5) for q in ("Atlas", "森の地図", "島嶼", "Atals", '"field notes"', "%", "no hits")
                         for page in (1, 200)]
-            scenario("idle", [], idle=args.idle_seconds)
+            scenario("startup_window", [], idle=args.idle_seconds)
             scenario("first_cover", galleries[:1])
             scenario("cover_fallback_cold_50", galleries, args.concurrency)
             scenario("cover_fallback_warm_50", galleries, args.concurrency)
@@ -281,6 +357,8 @@ def run_trial(args):
             scenario("parallel_read", parallel, args.concurrency)
             scenario("preview_cross_watermark", previews, args.concurrency)
             scenario("preview_warm", previews[-12:], args.concurrency)
+            same_preview = [f"{PREFIX}/preview-media/620001/1"] * 24
+            scenario("parallel_same_resource", same_preview, args.concurrency)
             scenario("search", searches)
             before = proc(server.pid)
             started = time.perf_counter()
@@ -306,6 +384,7 @@ def run_trial(args):
             if archive.exists():
                 scenario("new_archive_random_read", [f"{PREFIX}/media/620000/{page}.png"
                                                      for page in random.Random(265).sample(range(1, PAGES + 1), 24)])
+            scenario("idle_after_workload", [], idle=args.idle_seconds)
             stats = fetch("/profile-snapshot")
             report["observability"] = json.loads(stats[3]) if stats[1] == 200 else {}
             report["end_cgroup"] = cgroup()
@@ -316,14 +395,18 @@ def run_trial(args):
         finally:
             server.terminate()
             server.wait(timeout=30)
+            mock.terminate()
+            mock.wait(timeout=10)
+            if "drain" in locals():
+                drain.join(timeout=1)
             shutil.rmtree(storage)
 
 
 def summarize(args):
     paths = sorted(Path(args.output).glob("*.json"))
     reports = [json.loads(path.read_text()) for path in paths]
-    fields = ("label", "records", "scenario", "trials", "p50_ms", "p95_ms", "p99_ms", "failures", "cpu_s",
-              "rss_kib", "archive_bytes")
+    fields = ("label", "records", "scenario", "trials", "seconds", "p50_ms", "p95_ms", "p99_ms", "failures",
+              "cpu_s", "rss_kib", "archive_bytes")
     groups = {}
     for report in reports:
         if report.get("instrumented") or "scenarios" not in report:
@@ -335,7 +418,8 @@ def summarize(args):
         writer = csv.DictWriter(destination, fields)
         writer.writeheader()
         for (label, records, name), scenarios in sorted(groups.items()):
-            row = dict(label=label, records=records, scenario=name, trials=len(scenarios))
+            row = dict(label=label, records=records, scenario=name, trials=len(scenarios),
+                       seconds=median(item["seconds"] for item in scenarios))
             if name == "package":
                 sizes = [item["archive_bytes"] for item in scenarios if item["archive_bytes"] is not None]
                 row.update(cpu_s=median(item["cpu_s"] for item in scenarios),
@@ -354,7 +438,7 @@ def summarize(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["prepare", "serve", "trial", "summarize"])
+    parser.add_argument("action", choices=["prepare", "mock", "serve", "trial", "summarize"])
     parser.add_argument("--storage", type=Path)
     parser.add_argument("--output", default="/results")
     parser.add_argument("--label", default="baseline")
@@ -364,10 +448,14 @@ def main():
     parser.add_argument("--idle-seconds", type=float, default=10)
     parser.add_argument("--instrument", action="store_true")
     args = parser.parse_args()
+    if not re.fullmatch(r"[a-z0-9_-]+", args.label):
+        parser.error("label must contain lower-case letters, digits, underscore, or hyphen")
     if args.concurrency < 1 or args.trial < 1 or args.idle_seconds < 0:
         parser.error("invalid concurrency, trial, or idle duration")
     if args.action == "prepare":
         prepare()
+    elif args.action == "mock":
+        serve_mock()
     elif args.action == "serve":
         serve(args.storage, args.instrument)
     elif args.action == "trial":

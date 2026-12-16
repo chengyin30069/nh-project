@@ -57,17 +57,34 @@ def open_archive(path: Path):
             yield archive, info
 
 
-def cover_html(path: Path) -> str:
+def archive_details(path: Path, *, count_pages: bool = False, read_cover: bool = True) -> tuple[str, int | None]:
     try:
         with open_archive(path) as (archive, _info):
+            count = None
+            if count_pages:
+                images = {member.filename for member in archive.filelist
+                          if not member.is_dir() and safe_member(member) and supported(member, MAX_IMAGE_BYTES)
+                          and PurePosixPath(member.filename).suffix.lower() in IMAGE_SUFFIXES
+                          and PurePosixPath(member.filename).stem.isdecimal()}
+                count = len(images)
+            if not read_cover:
+                return "", count
             candidates = [item for item in archive.filelist if not item.is_dir() and safe_member(item)
                           and PurePosixPath(item.filename).name == "cover_page.html"
                           and supported(item, MAX_METADATA_BYTES)]
             if candidates:
-                return archive.read(min(candidates, key=lambda item: item.filename)).decode("utf-8", "replace")
+                item = min(candidates, key=lambda member: member.filename)
+                try:
+                    return archive.read(item).decode("utf-8", "replace"), count
+                except (OSError, *ZIP_ERRORS):
+                    pass
+            return "", count
     except (OSError, *ZIP_ERRORS):
-        pass
-    return ""
+        return "", None
+
+
+def cover_html(path: Path) -> str:
+    return archive_details(path)[0]
 
 
 @dataclass(frozen=True)

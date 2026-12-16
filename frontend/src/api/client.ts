@@ -1,5 +1,5 @@
 import { urlWith, withBase } from '../app/paths';
-import type { BatchAction, BatchResult, Catalog, Gallery, GalleryDetail, GalleryStatus, Queue, Reader,
+import type { BatchAction, BatchResult, Catalog, Gallery, GalleryDetail, GalleryStatus, Job, Queue, Reader,
   Collection, CollectionItem, MaintenanceTask, PageResult, ReadingProgress, ReadingState, StorageStatus } from './types';
 
 export class ApiError extends Error {
@@ -27,6 +27,7 @@ export interface CatalogParams {
   sort?: string;
   page?: number;
   limit?: number;
+  advanced?: number;
 }
 
 export const catalogPath = (params: CatalogParams) => urlWith('/catalog', { ...params });
@@ -66,20 +67,29 @@ export const api = {
   related(id: string, signal: AbortSignal) {
     return request<{ items: Gallery[] }>('/catalog/g/' + id + '/related', { signal });
   },
-  reader(id: string, page: string, signal: AbortSignal) {
-    return request<Reader>(`/catalog/g/${id}/${page}`, { signal });
+  reader(id: string, page: string, signal: AbortSignal, entry?: string) {
+    return request<Reader>(urlWith(`/catalog/g/${id}/${page}`, {entry}), { signal });
   },
   statuses(ids: string[], signal?: AbortSignal) {
     return request<{ galleries: Record<string, GalleryStatus> }>('/galleries/status', { body: { ids }, signal });
   },
   queue(signal?: AbortSignal) {
-    return request<Queue>('/queue', { signal });
+    return request<Queue>('/queue?logs=0', { signal });
   },
   reading(id: string) {
     return request<ReadingState>('/reading/' + id);
   },
   updateReading(id: string, body: Record<string, unknown>, keepalive = false) {
     return request<ReadingState>('/reading/' + id, { body, keepalive });
+  },
+  job(id: string) {
+    return request<Job>('/jobs/' + id + '?logs=80');
+  },
+  savedSearches() {
+    return request<{items: {id: number; name: string; query: string; sort: string}[]}>('/saved-searches');
+  },
+  saveSearch(body: Record<string, unknown>) {
+    return request('/saved-searches', {body});
   },
   history(mode: string, page = 1) {
     return request<PageResult<ReadingProgress>>(urlWith('/reading', { mode, page }));

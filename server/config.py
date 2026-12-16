@@ -16,6 +16,8 @@ CONFIG_KEYS = {
         "library_port",
         "base_path",
         "low_resource_mode",
+        "index_reconcile_seconds",
+        "index_poll_seconds",
         "allowed_networks",
         "trusted_proxies",
     },
@@ -46,6 +48,8 @@ ENV_FIELDS = {
     ("server", "library_port"): "NH_LIBRARY_PORT",
     ("server", "base_path"): "NH_BASE_PATH",
     ("server", "low_resource_mode"): "NH_LOW_RESOURCE_MODE",
+    ("server", "index_reconcile_seconds"): "NH_INDEX_RECONCILE_SECONDS",
+    ("server", "index_poll_seconds"): "NH_INDEX_POLL_SECONDS",
     ("paths", "storage"): "NH_FOLDER_PATH",
     ("paths", "download_script"): "NH_DOWNLOAD_SCRIPT",
     ("paths", "legacy_cookie_file"): "NH_COOKIE_FILE",
@@ -150,6 +154,9 @@ def _validate_config(config: dict[str, Any]) -> None:
             raise ValueError(f"server.{name} must be an integer from 1 through 65535")
     if "low_resource_mode" in server and type(server["low_resource_mode"]) is not bool:
         raise ValueError("server.low_resource_mode must be a boolean")
+    for name in ("index_reconcile_seconds", "index_poll_seconds"):
+        if name in server and (type(server[name]) is not int or server[name] <= 0):
+            raise ValueError(f"server.{name} must be a positive integer")
     base_path = server.get("base_path")
     if base_path is not None and not isinstance(base_path, str):
         raise ValueError("server.base_path must be a string")

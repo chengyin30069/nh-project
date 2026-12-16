@@ -20,8 +20,9 @@ NH Library 是使用 CBZ 儲存的本機書庫、上游匿名圖庫瀏覽及下�
 ## 2. 圖庫、閱讀和操作
 
 - Discover、Downloads、搜尋、隨機下載和七種分類目錄共用圖庫元件。卡片保留語言旗子、Decensored 標記、縮圖備援及下載控制。搜尋和分類可切換 All galleries 或 Downloaded。冊數滑桿預設一列五本，會依可用寬度調整上限。隨機下載預設五本，可在抽取前調整冊數。
+- Queue 與下載狀態由單一同源 SSE 連線更新，無長連線時使用自適應輪詢。維護工作亦使用 SSE 通知。
 - 已下載清單每頁 50 本，預設以下載時間遞減排序。搜尋支援相符程度、ID、下載時間，並保留目前查詢及排序於 URL。SQLite 分類目錄支援名稱與冊數排序、名稱或 slug 篩選、每頁 100 筆。
-- 本機搜尋涵蓋標題與分類，正規化大小寫、全形字、空格及連字號。每個概念都須命中，明確別名互為替代，雙引號保留片語。拉丁字詞的拼字容錯僅在無字面命中時啟用。別名可放在 `<storage>/.nh-local/search-aliases.yaml`，或以 `NH_SEARCH_ALIASES_FILE` 指定。
+- 本機搜尋涵蓋標題與分類，正規化大小寫、全形字、空格及連字號。每個概念都須命中，明確別名互為替代，雙引號保留片語。FTS5 trigram 產生長詞候選，再由原條件比對。拉丁字詞的拼字容錯僅在無字面命中時啟用。進階搜尋從 Downloads 開啟，支援 AND、OR、NOT 和儲存篩選。別名可放在 `<storage>/.nh-local/search-aliases.yaml`，或以 `NH_SEARCH_ALIASES_FILE` 指定。
 - 按 S 或選取面板按鈕切換多選模式。啟用後點封面或拖曳框選可切換選取，網格兩側留白也可開始框選，點標題以新分頁開啟。已下載、執行中、等待中的項目會從下載批次排除，刪除使用一次確認。批次執行後維持多選模式，更新個別卡片並回報成功、略過與失敗，保留失敗的 Gallery ID。本機清單會在刪除後自動補齊。按 S 或 Escape 退出多選模式。
 - 詳情共用本機與上游分類連結切換、頁面縮圖、閱讀和下載操作。閱讀器按需讀取 CBZ 成員，也可使用暫存預覽，支援左右方向鍵、圖片左右半邊、頁碼跳轉與下一頁預載。Fit page 顯示整張圖，Original size 可水平和垂直捲動。偏好依部署前綴保存在 localStorage，並同步其他分頁。
 - Queue 共用持久化 SQLite 佇列與最近 30 項工作，支援停止與重試。Reading 與 Collections 保留進度、書籤及清單成員。Settings 提供快取及背景維護。
@@ -44,11 +45,14 @@ NH Library 是使用 CBZ 儲存的本機書庫、上游匿名圖庫瀏覽及下�
 | `taxonomy_aliases` | 同 type 的上游 ID 對 canonical ID 映射 |
 | `gallery_titles_fts` | FTS5 trigram 標題表與維護 triggers；現行綜合搜尋主要使用下列 document/term 表 |
 | `gallery_search` | 每本正規化的標題＋分類搜尋文件 |
-| `gallery_search_terms` | `(term,gallery_id)` 索引，供拼字候選展開 |
+| `gallery_search_terms` | 依詞長和詞彙索引供拼字候選展開 |
+| `gallery_search_fts` | FTS5 trigram，索引正規化搜尋文件 |
+| `gallery_normalized_titles` | 正規化的三種標題，供舊搜尋排序使用 |
+| `gallery_page_counts` | 背景補建的 CBZ 頁數，對應 archive mtime 和大小 |
 
 初始化包含舊版本增欄與搜尋文件補建，不需另外執行 migration。分類以 slug 合併不同上游 ID；重新索引會更新關聯、移除孤立分類並刷新受分類名稱變更影響的搜尋文件。upsert 保留既有 `downloaded_at`，初次索引使用 CBZ mtime。
 
-metadata 優先從 CBZ 的 `cover_page.html` 解析：支援舊 `window._gallery = JSON.parse(...)` 與 SvelteKit `data-sveltekit-fetched` gallery API envelope；失敗則用 meta title/image 建 pending 記錄。背景索引器依 mtime_ns 和 size 判斷變化、清理遺失 CBZ 的紀錄，每輪以至少一秒間隔逐本修補 pending metadata，平時約五分鐘再次掃描，下載完成可喚醒。
+metadata 優先從 CBZ 的 `cover_page.html` 解析：支援舊 `window._gallery = JSON.parse(...)` 與 SvelteKit `data-sveltekit-fetched` gallery API envelope；失敗則用 meta title/image 建 pending 記錄。背景索引器依 mtime_ns 和 size 判斷變化、清理遺失 CBZ 的紀錄，另以有界 inotify 事件合併 CBZ 變更，預設每 30 分鐘做 reconciliation。偵測失效時預設每五分鐘用 polling 核對。Pending metadata 分批修補，失敗後退避。
 
 ## 5. 儲存與快取
 
@@ -86,7 +90,7 @@ HTML 在上游取得失敗時可使用 stale 快取並顯示提示；API 在網�
 
 ## 6. 設定、部署與維護
 
-Python runtime 使用標準庫 HTTP、urllib、sqlite3、zipfile、threading 等模組；YAML 需要 `PyYAML>=6.0,<7`。SQLite 需支援 FTS5/trigram。現行下載器使用 Bash、wget、aria2c、procps 與標準文字處理工具。
+Python runtime 使用標準庫 HTTP、sqlite3、zipfile、threading 等模組。設定用 PyYAML，上游連線池用 HTTPX，依賴列於 `requirements-server.txt`。SQLite 需支援 FTS5/trigram。現行下載器使用 Bash、wget、aria2c、procps 與標準文字處理工具。
 
 YAML 分為 `auth`、`server`、`paths`、`download`、`cache`，拒絕未知區塊／key。設定檔依 `--config`、`NH_CONFIG_FILE`、repo 根目錄 `config.yaml` 選擇；一般設定優先序為 CLI > 既有環境變數 > YAML > 預設值。YAML paths 相對設定檔目錄解析，支援 `~`。auth 缺少時相容 legacy `cookie.sh`；明確 `--cookie-file` 走既有 shell 載入流程。
 

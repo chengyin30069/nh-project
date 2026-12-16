@@ -14,7 +14,7 @@
   import Select from '../components/ui/Select.svelte';
   import Spinner from '../components/ui/Spinner.svelte';
 
-  let { id, page }: { id: string; page: string } = $props();
+  let { id, page, entry }: { id: string; page: string; entry?: string } = $props();
   let result = $state<Reader | null>(null);
   let error = $state('');
   let loading = $state(true);
@@ -22,9 +22,14 @@
   let jump = $derived(Number(page));
   let stage = $state<HTMLElement>();
   let layout = $state<'single' | 'double' | 'continuous'>('single');
-  let index = $derived(result?.pages.indexOf(page) ?? -1);
-  let before = $derived(galleryUrl(id, index > 0 ? result?.pages[Math.max(0,index - (layout === 'double' ? 2 : 1))] : undefined));
-  let after = $derived(galleryUrl(id, index !== -1 ? result?.pages[index + (layout === 'double' ? 2 : 1)] : undefined));
+  let index = $derived(result?.entry ?? -1);
+  function pageUrl(position: number) {
+    const number = result?.pages[position];
+    const suffix = result?.duplicateImages[position] ? '?entry=' + position : '';
+    return galleryUrl(id,number) + suffix;
+  }
+  let before = $derived(pageUrl(index > 0 ? Math.max(0,index - (layout === 'double' ? 2 : 1)) : -1));
+  let after = $derived(pageUrl(index >= 0 ? index + (layout === 'double' ? 2 : 1) : -1));
   let bookmarks = $state<string[]>([]);
   let activePage = $state('');
   let readingError = $state('');
@@ -105,12 +110,13 @@
   $effect(() => {
     const gallery = id;
     const number = page;
+    const ordinal = entry;
     const retry = attempt;
     void retry;
     const controller = new AbortController();
     loading = true;
     error = '';
-    api.reader(gallery, number, controller.signal).then(data => {
+    api.reader(gallery, number, controller.signal, ordinal).then(data => {
       if (controller.signal.aborted) return;
       void flush();
       result = data;
@@ -194,9 +200,10 @@
   <main bind:this={stage} class:original={preferences.readerMode === 'original'} class="stage" aria-busy={loading}>
     {#if thumbnails && result}
       <nav class="thumbnail-nav" aria-label="Page thumbnails">
-        {#each result.pages.slice(Math.max(0,index-12), Math.max(0,index-12)+25) as number}
-          <a href={withBase(galleryUrl(id,number))} aria-label={'Go to page ' + number} aria-current={number === page ? 'page' : undefined}>
-            <img loading="lazy" src={withBase(result.preview ? '/preview-thumbnail/' + id + '/' + number : '/preview-media/' + id + '/' + number)} alt="" />
+        {#each result.pages.slice(Math.max(0,index-4), Math.max(0,index-4)+9) as number, offset}
+          {@const position = Math.max(0,index-4) + offset}
+          <a href={withBase(pageUrl(position))} aria-label={'Go to page ' + number} aria-current={position === index ? 'page' : undefined}>
+            <img loading="lazy" src={withBase(result.duplicateImages[position] ?? (result.preview ? '/preview-thumbnail/' + id + '/' + number : '/preview-media/' + id + '/' + number))} alt="" />
             <span>{number}</span>
           </a>
         {/each}
@@ -205,8 +212,8 @@
     {#if error}
       <div class="reader-state"><ErrorState message={error} retry={() => attempt++} /></div>
     {:else if result?.image && layout === 'continuous'}
-      {#each result.pages as number}
-        <ReaderFrame page={number} image={'/preview-media/' + id + '/' + number} {stage} {displayed} />
+      {#each result.pages as number, position}
+        <ReaderFrame page={number} image={result.duplicateImages[position] ?? ('/preview-media/' + id + '/' + number)} {stage} {displayed} />
       {/each}
     {:else if result?.image}
       <div class="canvas" class:spread={layout === 'double' && !!result.nextImage}>

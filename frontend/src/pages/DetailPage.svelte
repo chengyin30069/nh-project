@@ -4,7 +4,7 @@
   import { api } from '../api/client';
   import type { Gallery, GalleryDetail, Taxonomy } from '../api/types';
   import { basePath, galleryUrl, withBase } from '../app/paths';
-  import { applyBatch, downloads, refreshStatuses, stateFor } from '../features/downloads.svelte';
+  import { applyBatch, downloads, watchStatuses, stateFor } from '../features/downloads.svelte';
   import Badge from '../components/ui/Badge.svelte';
   import Button from '../components/ui/Button.svelte';
   import Dialog from '../components/ui/Dialog.svelte';
@@ -108,14 +108,7 @@
     return () => controller.abort();
   });
 
-  $effect(() => {
-    const controller = new AbortController();
-    const ids = [id];
-    const interval = setInterval(() => {
-      if (!document.hidden) refreshStatuses(ids, controller.signal).catch(() => {});
-    }, 3000);
-    return () => { clearInterval(interval); controller.abort(); };
-  });
+  $effect(() => watchStatuses([id]));
 </script>
 
 <svelte:head><title>{result?.title ?? 'Gallery #' + id} · NH Library</title></svelte:head>
@@ -198,8 +191,8 @@
     <h2>Page previews</h2>
     {#if result.pages.length}
       <div class="preview-grid">
-        {#each result.pages as page (page.number)}
-          <a href={withBase(galleryUrl(id, page.number))} aria-label={'Read page ' + page.number}>
+        {#each result.pages as page (page.image)}
+          <a href={withBase(galleryUrl(id, page.number) + (page.entry === undefined ? '' : '?entry=' + page.entry))} aria-label={'Read page ' + page.number}>
             <div class="mini"><Cover src={page.thumbnail || page.image} fallback={page.thumbnail ? page.image : ''} alt="" /></div>
             <span>{page.number}</span>
           </a>

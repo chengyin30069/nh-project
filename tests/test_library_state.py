@@ -56,7 +56,7 @@ class LibraryStateTests(unittest.TestCase):
         with sqlite3.connect(backup) as db:
             self.assertEqual(db.execute("PRAGMA quick_check").fetchone()[0], "ok")
             self.assertEqual(db.execute("SELECT name FROM collections").fetchone()[0], "Backup test")
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 3)
         self.assertEqual(self.manager.archive_path("9").stat().st_size, self.state.storage()["library_bytes"])
 
     def test_integrity_is_resumable_and_reports_bad_archives(self):

@@ -296,8 +296,8 @@ class LocalCache:
                             if key in self.purge:
                                 self.wake.set()
 
-    def read_bytes(self, path: Path, ttl_seconds: int) -> tuple[bytes, bool] | None:
-        with self.open(path) as asset:
+    def read_bytes(self, path: Path, ttl_seconds: int, *, count: bool = True) -> tuple[bytes, bool] | None:
+        with self.open(path, count=count) as asset:
             if asset is None:
                 return None
             source, size, modified, _revision = asset
@@ -305,8 +305,8 @@ class LocalCache:
                 return None
             return source.read(size), time.time() - modified <= ttl_seconds
 
-    def read_html(self, path: Path) -> tuple[str, bool] | None:
-        cached = self.read_bytes(path, self.settings.html_ttl_seconds)
+    def read_html(self, path: Path, *, count: bool = True) -> tuple[str, bool] | None:
+        cached = self.read_bytes(path, self.settings.html_ttl_seconds, count=count)
         return (cached[0].decode("utf-8", "replace"), cached[1]) if cached else None
 
     def write_html(self, path: Path, source: str) -> None:
@@ -355,8 +355,12 @@ class LocalCache:
                         os.unlink(temp, dir_fd=directory)
                     except FileNotFoundError:
                         pass
-        except OSError as exc:
-            if exc.errno not in {errno.ENOSPC, errno.EDQUOT, errno.ELOOP, errno.ENOTDIR, errno.EACCES}:
+        except (OSError, sqlite3.Error) as exc:
+            if isinstance(exc, sqlite3.Error):
+                code = getattr(exc, "sqlite_errorcode", 0) & 0xff
+                if code != sqlite3.SQLITE_FULL:
+                    raise
+            elif exc.errno not in {errno.ENOSPC, errno.EDQUOT, errno.ELOOP, errno.ENOTDIR, errno.EACCES}:
                 raise
             with self.lock:
                 self.stats[pool]["failures"] += 1
