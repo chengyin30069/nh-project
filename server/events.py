@@ -11,6 +11,7 @@ class EventFeed:
     def __init__(self, limit=8, backlog=64):
         self.epoch = uuid.uuid4().hex[:12]
         self.sequence = 0
+        self.catalog_sequence = 0
         self.events = deque(maxlen=backlog)
         self.condition = threading.Condition()
         self.clients = threading.BoundedSemaphore(limit)
@@ -19,12 +20,18 @@ class EventFeed:
     def publish(self, topic, gallery=None):
         with self.condition:
             self.sequence += 1
+            if topic == "catalog":
+                self.catalog_sequence = self.sequence
             self.events.append((self.sequence, topic, gallery))
             self.condition.notify_all()
 
     def cursor(self):
         with self.condition:
             return self.sequence
+
+    def catalog_version(self):
+        with self.condition:
+            return f"{self.epoch}-{self.catalog_sequence}"
 
     def wait(self, cursor, timeout):
         with self.condition:

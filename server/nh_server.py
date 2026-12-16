@@ -268,9 +268,12 @@ class DownloadManager:
                 self.jobs[job.job_id] = job
                 self.active_by_gallery_id[gallery_id] = job.job_id
                 if job.status == "running":
-                    self.archive_path(gallery_id).with_name(f".{gallery_id}.cbz.{job.job_id}.tmp").unlink(missing_ok=True)
-                    if self._complete_archive(gallery_id):
-                        self._set_status(job, "succeeded")
+                    archive = self.archive_path(gallery_id)
+                    archive.with_name(f".{gallery_id}.cbz.{job.job_id}.tmp").unlink(missing_ok=True)
+                    if archive.exists():
+                        self._set_status(job, "queued")
+                        self.queued_job_ids.append(job.job_id)
+                        self.queue.put_nowait(job)
                     else:
                         job.logs.append("Previous process stopped. Retry to resume completed pages.")
                         self._set_status(job, "failed", error="interrupted by service restart")
@@ -347,7 +350,11 @@ class DownloadManager:
                 job.error = None if valid else "existing archive failed verification"
                 job.logs.append(f"{archive_path.name} already exists")
                 if valid:
-                    self._archive_callback(job, archive_path)
+                    try:
+                        self._archive_callback(archive_path)
+                    except RuntimeError as exc:
+                        job.status = "failed"
+                        job.error = str(exc)
             with self.lock:
                 if self.stopping.is_set() or self.queue.full():
                     raise queue.Full("download queue is full or shutting down")
@@ -436,12 +443,13 @@ class DownloadManager:
                 self.active_by_gallery_id.pop(old.gallery_id, None)
         self.recent_job_ids.appendleft(job.job_id)
 
-    def _archive_callback(self, job, archive):
+    def _archive_callback(self, archive):
         if self.archive_ready_callback is not None:
             try:
                 self.archive_ready_callback(archive)
             except Exception as exc:
-                self._append_log(job, f"Metadata pending: {type(exc).__name__}")
+                raise RuntimeError(f"CBZ saved, but library indexing failed ({type(exc).__name__}). "
+                                   "Retry to update the library.") from exc
 
     def get_job(self, job_id: str) -> Job | None:
         with self.lock:
@@ -666,7 +674,6 @@ class DownloadManager:
             if archive.exists():
                 if self.store and not self._complete_archive(job.gallery_id):
                     raise ValueError("existing archive failed verification")
-                self._archive_callback(job, archive)
             else:
                 self.storage_dir.mkdir(parents=True, exist_ok=True)
                 return_code = self._run_downloader(job)
@@ -675,6 +682,7 @@ class DownloadManager:
                 if return_code != 0:
                     raise RuntimeError(f"downloader exited with code {return_code}")
                 self._package_cbz(job)
+            self._archive_callback(archive)
         except Exception as exc:
             self._append_log(job, f"ERROR: {exc}")
             self._set_status(job, "cancelled" if job.cancel.is_set() and not job.published else "failed", error=str(exc))
@@ -721,6 +729,8 @@ class DownloadManager:
         folder = self.folder_path(job.gallery_id)
         archive = self.archive_path(job.gallery_id)
         if archive.exists():
+            if self.store and not self._complete_archive(job.gallery_id):
+                raise ValueError("existing archive failed verification")
             self._append_log(job, f"{archive.name} already exists")
             return
         if not folder.is_dir() or folder.is_symlink():
@@ -757,7 +767,6 @@ class DownloadManager:
             except OSError as exc:
                 self._append_log(job, f"Archive published. Download folder cleanup failed ({type(exc).__name__}).")
             self._append_log(job, f"Created {archive}")
-            self._archive_callback(job, archive)
         except Exception:
             temp_archive.unlink(missing_ok=True)
             raise
@@ -834,9 +843,9 @@ class LocalLibrary:
         self.archives = ArchiveReader(manager)
         self._last_random_ids: tuple[str, ...] = ()
         self._random_lock = threading.Lock()
-        self.database = LibraryDatabase(manager.storage_dir)
         low_resource = self.env.get("NH_LOW_RESOURCE_MODE", "").lower() in {"1", "true"}
         self.events = EventFeed(limit=4 if low_resource else 8)
+        self.database = LibraryDatabase(manager.storage_dir, on_catalog_change=lambda: self.events.publish("catalog"))
         self.manager.change_callback = self.events.publish
         self.upstream = UpstreamClient(low_resource=low_resource)
         self.singleflight = Singleflight()
@@ -856,12 +865,23 @@ class LocalLibrary:
         self.manager.gallery_deleted_callback = self._archive_deleted
 
     def _archive_ready(self, archive: Path) -> None:
-        if self.indexer.worker is not None:
-            self.indexer.notify(archive.stem)
-            return
-        status = self.database.index_archive(archive)
-        if status == "pending":
-            self.indexer.wake()
+        try:
+            with self.manager.gallery_lock(archive.stem):
+                if self.database.archive_needs_index(archive):
+                    status = self.database.index_archive(archive)
+                else:
+                    record = self.database.gallery(archive.stem)
+                    if record is None:
+                        raise FileNotFoundError(archive)
+                    status = record["metadata_status"]
+            if status == "pending" and self.indexer.worker is not None:
+                metadata = self._fetch_index_metadata(archive.stem)
+                with self.manager.gallery_lock(archive.stem):
+                    self.database.index_archive(archive, metadata=metadata, source_name="upstream")
+        except Exception:
+            if self.indexer.worker is not None:
+                self.indexer.notify(archive.stem)
+            raise
 
     def _archive_deleted(self, gallery_id: str) -> None:
         self.database.delete_gallery(gallery_id)
@@ -1472,7 +1492,8 @@ def make_library_handler(
                 self._send_events()
                 return
             if path == f"{LOCAL_API_PREFIX}/queue":
-                self._send_json(library.manager.queue_snapshot(self._log_limit(parsed.query)))
+                self._send_json({**library.manager.queue_snapshot(self._log_limit(parsed.query)),
+                                 "catalogVersion": library.events.catalog_version()})
                 return
             if path.startswith(f"{LOCAL_API_PREFIX}/jobs/"):
                 job_id = path.removeprefix(f"{LOCAL_API_PREFIX}/jobs/")
@@ -1687,6 +1708,8 @@ def make_library_handler(
                             delta["queueChanges"] = library.manager.queue_changes(ids)
                         if "maintenance" in topics:
                             delta["maintenance"] = state.maintenance.list({})["items"]
+                        if "catalog" in topics:
+                            delta["catalogVersion"] = feed.catalog_version()
                         self._event("delta", feed, sequence, delta)
                     if time.monotonic() >= heartbeat:
                         self.wfile.write(b": heartbeat\n\n")
@@ -1700,7 +1723,7 @@ def make_library_handler(
             snapshot = library.manager.queue_snapshot(0)
             ids = dict.fromkeys(job["id"] for group in ("running", "queued", "recent") for job in snapshot[group])
             return {"queue": snapshot, "galleries": library.manager.galleries_status(ids),
-                    "maintenance": state.maintenance.list({})["items"]}
+                    "maintenance": state.maintenance.list({})["items"], "catalogVersion": library.events.catalog_version()}
 
         def _event(self, kind, feed, sequence, values):
             body = json.dumps(values, ensure_ascii=False, separators=(",", ":"))

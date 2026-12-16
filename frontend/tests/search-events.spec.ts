@@ -36,3 +36,23 @@ test('same-origin events update a second tab and polling works without EventSour
   await expect(fallback.getByRole('link',{name:'Gallery #' + id})).toBeVisible();
   await context.close();
 });
+
+test('completed batch appears in open Downloads and local artist pages', async ({ page, context, request }) => {
+  const ids = ['140001', '140002'];
+  const artist = await context.newPage();
+  const watches = [page, artist].map(tab =>
+    tab.waitForResponse(response => response.url().endsWith('/_nh-local/api/events') && response.ok()));
+  await Promise.all([page.goto('downloads/'), artist.goto('downloads/artist/alice/')]);
+  await Promise.all(watches);
+  await expect(page.locator('[data-gallery-id]').first()).toBeVisible();
+  await expect(artist.locator('[data-gallery-id]').first()).toBeVisible();
+
+  const response = await request.post('_nh-local/api/batch/download', {data: {ids}});
+  expect((await response.json()).counts.succeeded).toBe(2);
+
+  for (const id of ids) {
+    const selector = '[data-gallery-id="' + id + '"]';
+    await expect(page.locator(selector)).toBeVisible();
+    await expect(artist.locator(selector)).toBeVisible();
+  }
+});

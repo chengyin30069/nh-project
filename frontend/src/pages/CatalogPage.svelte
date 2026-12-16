@@ -78,7 +78,7 @@
 
   $effect(() => {
     const key = { path: info.path, q: query, page, sort: sorting, limit: info.random ? drawLimit : undefined, advanced: advanced ? 1 : undefined };
-    if (info.local) void downloads.deletionVersion;
+    if (info.local) void downloads.libraryVersion;
     const controller = new AbortController();
     if (gridKey !== previousKey) {
       result = null;

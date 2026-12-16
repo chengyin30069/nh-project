@@ -83,6 +83,7 @@ export interface Job {
 }
 
 export interface Queue {
+  catalogVersion?: string;
   running: Job[];
   queued: Job[];
   recent: Job[];

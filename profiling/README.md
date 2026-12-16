@@ -2,17 +2,19 @@
 
 在本機與遠端各自跑完整比較。使用同一 checkout、Git refs、Docker CPU/RAM 限額與並行數。工作目錄請放在各主機要評估的書庫磁碟。每台主機的數據應各自比較，避免把不同 CPU 或磁碟的差異算成版本收益。
 
+在 Linux 主機上先確認 `docker version` 能顯示 Server 資訊。每次執行請使用新的工作目錄。以下 commit 都包含在 `feat/backend-v2` 的歷史中。
+
 ```bash
 git switch feat/backend-v2
 mkdir -p "$HOME/nh-profiling"
 ./profiling/run.sh "$HOME/nh-profiling/$(uname -n)-$(date +%Y%m%d-%H%M%S)" \
-  baseline=f44e6b0 vnext1=nh-vnext.1 vnext2=nh-vnext.2 vnext3=nh-vnext.3
+  baseline=f44e6b0 vnext1=c01d765 vnext2=e11aa65 vnext3=671e5c4
 ```
 
-遠端工作目錄也需要包含四個 Git 版本與本目錄。可在本機建立 Git bundle，將檔案傳到遠端，再從 bundle clone。
+遠端工作目錄也需要包含四個 Git 版本與本目錄。可在本機建立 Git bundle，將檔案傳到遠端，再從 bundle clone。若 runner 仍為舊版，可直接傳入上方的 commit ID。
 
 ```bash
-git bundle create nh-backend-v2.bundle feat/backend-v2 refs/tags/nh-vnext.1 refs/tags/nh-vnext.2 refs/tags/nh-vnext.3
+git bundle create nh-backend-v2.bundle feat/backend-v2
 git clone -b feat/backend-v2 /path/to/nh-backend-v2.bundle nh-project-profiling
 ```
 

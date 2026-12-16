@@ -22,6 +22,7 @@
   let result = $state<GalleryDetail | null>(null);
   let error = $state('');
   let retry = $state(0);
+  let loadedLibraryVersion = 0;
   let confirming = $state(false);
   let reading = $state<ReadingState>();
   let readingError = $state('');
@@ -77,13 +78,16 @@
     const gallery = id;
     const attempt = retry;
     const latestLocal = downloaded;
+    const libraryVersion = latestLocal ? downloads.libraryVersion : 0;
     const previous = untrack(() => result);
     const controller = new AbortController();
     // A status transition refreshes details in place while the existing view stays readable.
-    if (previous?.id === gallery && previous.state.downloaded === latestLocal && !attempt) return;
+    if (previous?.id === gallery && previous.state.downloaded === latestLocal &&
+        loadedLibraryVersion === libraryVersion && !attempt) return;
     error = '';
     api.detail(gallery, controller.signal).then(data => {
       if (!controller.signal.aborted) {
+        loadedLibraryVersion = libraryVersion;
         result = data;
         retry = 0;
       }

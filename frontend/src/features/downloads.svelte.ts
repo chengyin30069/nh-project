@@ -5,11 +5,24 @@ import { withBase } from '../app/paths';
 import { batchMessage } from './selection';
 
 const states = new SvelteMap<string, GalleryStatus>();
-export const downloads = $state({ queue: null as Queue | null, queueError: '', streaming: false, maintenance: null as MaintenanceTask[] | null, busy: false, deletionVersion: 0,
+export const downloads = $state({ queue: null as Queue | null, queueError: '', streaming: false, maintenance: null as MaintenanceTask[] | null, busy: false, libraryVersion: 0,
   toast: null as { text: string; error: boolean } | null });
 let mutation = 0;
 let statusRevision = 0;
 let toastTimer: ReturnType<typeof setTimeout>;
+let lastCatalogVersion: string | undefined;
+
+function refreshCatalog() {
+  invalidateCatalog();
+  downloads.libraryVersion++;
+}
+
+function applyCatalogVersion(version: string | undefined) {
+  if (version === undefined || version === lastCatalogVersion) return;
+  const initial = lastCatalogVersion === undefined && version.endsWith('-0');
+  lastCatalogVersion = version;
+  if (!initial) refreshCatalog();
+}
 
 export const stateFor = (initial: GalleryStatus) => states.get(initial.id) ?? initial;
 
@@ -43,6 +56,7 @@ export async function refreshQueue(signal?: AbortSignal) {
   try {
     const queue = await api.queue(signal);
     if (signal?.aborted || sequence !== queueRequest) return;
+    applyCatalogVersion(queue.catalogVersion);
     downloads.queue = queue;
     downloads.queueError = '';
   } catch (error) {
@@ -51,6 +65,7 @@ export async function refreshQueue(signal?: AbortSignal) {
 }
 
 type FeedUpdate = {
+  catalogVersion?: string;
   queue?: Queue;
   queueChanges?: {jobs: Job[]; recent: string[]; counts: Queue['counts']};
   galleries?: Record<string, GalleryStatus>;
@@ -60,6 +75,7 @@ type FeedUpdate = {
 function applyFeed(data: FeedUpdate) {
   queueRequest++;
   downloads.queueError = '';
+  applyCatalogVersion(data.catalogVersion);
   if (data.queue) downloads.queue = data.queue;
   const previous = downloads.queue;
   if (data.queueChanges && previous) {
@@ -77,12 +93,7 @@ function applyFeed(data: FeedUpdate) {
   if (data.maintenance) downloads.maintenance = data.maintenance;
   if (data.galleries && !downloads.busy) {
     statusRevision++;
-    const list = Object.values(data.galleries);
-    if (list.some(state => states.get(state.id)?.downloaded && !state.downloaded)) {
-      invalidateCatalog();
-      downloads.deletionVersion++;
-    }
-    update(list);
+    update(Object.values(data.galleries));
   }
 }
 
@@ -185,8 +196,8 @@ export async function applyBatch(action: BatchAction, ids: string[]) {
   try {
     const result = await api.batch(action, ids);
     update(result.results.map(item => item.state));
-    invalidateCatalog();
-    if (action === 'delete' && result.results.some(item => !item.state.downloaded)) downloads.deletionVersion++;
+    if (action === 'delete' && result.results.some(item => !item.state.downloaded)) refreshCatalog();
+    else invalidateCatalog();
     downloads.toast = { text: batchMessage(result, action), error: result.counts.failed > 0 };
   } catch (error) {
     downloads.toast = { text: String(error), error: true };

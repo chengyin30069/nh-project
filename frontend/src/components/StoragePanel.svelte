@@ -10,6 +10,7 @@
   let tasks = $state<MaintenanceTask[]>([]);
   let report = $state<PageResult<{id: string; reason: string}>>();
   let pending = $state<PageResult<{id: string; title: string; error: string | null; retry_at: number | null}>>();
+  let metadataPage = $state<number>();
   let selected = $state<string[]>([]);
   let reportId = $state(0);
   let confirmation = $state<keyof StorageStatus['pools']>();
@@ -78,10 +79,21 @@
     catch (err) { error = err instanceof Error ? err.message : 'Could not load results.'; }
   }
 
-  async function metadata(page = 1) {
-    try { pending = await api.pendingMetadata(page); selected = []; }
-    catch (err) { error = err instanceof Error ? err.message : 'Could not load metadata failures.'; }
-  }
+  $effect(() => {
+    const page = metadataPage;
+    if (page === undefined) return;
+    void downloads.libraryVersion;
+    void tasks.find(task => task.kind === 'metadata')?.status;
+    let stale = false;
+    api.pendingMetadata(page).then(data => {
+      if (stale) return;
+      pending = data;
+      selected = selected.filter(id => data.items.some(item => item.id === id));
+    }).catch(err => {
+      if (!stale) error = err instanceof Error ? err.message : 'Could not load metadata failures.';
+    });
+    return () => { stale = true; };
+  });
 </script>
 
 <section aria-labelledby="storage-heading" id="storage">
@@ -145,7 +157,7 @@
       <Button disabled={busy || tasks.some(task => task.status === 'running')} onclick={() => void run(
         () => api.maintain({action:kind}), 'Maintenance task started.')}>{labels[kind as keyof typeof labels]}</Button>
     {/each}
-    <Button onclick={() => void metadata()}>Pending metadata</Button>
+    <Button onclick={() => metadataPage = 1}>Pending metadata</Button>
   </div>
   {#if pending}
     <h3>Pending metadata</h3>
@@ -159,8 +171,8 @@
       <div class="actions">
         <Button disabled={busy || !selected.length || tasks.some(task => task.status === 'running')} onclick={() => void run(
           () => api.maintain({action:'metadata',ids:selected}), 'Metadata repair started.')}>Retry selected</Button>
-        <Button disabled={pending.page <= 1} onclick={() => pending && void metadata(pending.page - 1)}>Previous</Button>
-        <Button disabled={pending.page >= pending.pages} onclick={() => pending && void metadata(pending.page + 1)}>Next</Button>
+        <Button disabled={pending.page <= 1} onclick={() => pending && (metadataPage = pending.page - 1)}>Previous</Button>
+        <Button disabled={pending.page >= pending.pages} onclick={() => pending && (metadataPage = pending.page + 1)}>Next</Button>
       </div>
     {:else}<p class="muted">No pending metadata.</p>{/if}
   {/if}

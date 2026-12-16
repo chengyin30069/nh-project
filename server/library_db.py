@@ -117,11 +117,12 @@ def fallback_gallery_metadata(source: str, gallery_id: str) -> dict[str, object]
 class LibraryDatabase:
     """SQLite-backed catalog containing only galleries with local CBZ files."""
 
-    def __init__(self, storage_dir: Path) -> None:
+    def __init__(self, storage_dir: Path, *, on_catalog_change: Callable[[], None] | None = None) -> None:
         self.storage_dir = storage_dir
         self.path = storage_dir / ".nh-local" / "library.sqlite3"
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._write_lock = threading.RLock()
+        self.on_catalog_change = on_catalog_change
         alias_path = Path(os.environ.get("NH_SEARCH_ALIASES_FILE", str(storage_dir / ".nh-local" / "search-aliases.yaml")))
         self.search_aliases = load_aliases(alias_path)
         self.search_index = SearchIndex(self.search_aliases)
@@ -299,13 +300,12 @@ class LibraryDatabase:
             parsed = fallback_gallery_metadata(source, gallery_id)
         if (current := archive.stat()).st_mtime_ns != info.st_mtime_ns or current.st_size != info.st_size:
             raise OSError("archive changed while indexing")
-        self.upsert_gallery(archive, parsed, complete=complete, source=source_name if complete else "fallback")
-        if count is not None:
-            self.set_page_count(gallery_id, info, count)
+        self.upsert_gallery(archive, parsed, complete=complete, source=source_name if complete else "fallback",
+                           page_count=count)
         return "complete" if complete else "pending"
 
     def set_page_count(self, gallery_id, info, count):
-        with self._connect() as db:
+        with self._write_lock, self._connect() as db:
             db.execute("""INSERT OR REPLACE INTO gallery_page_counts SELECT id,?,?,?
                        FROM galleries WHERE id=? AND archive_mtime_ns=? AND archive_size=?""",
                        (count, info.st_mtime_ns, info.st_size, int(gallery_id), info.st_mtime_ns, info.st_size))
@@ -329,6 +329,7 @@ class LibraryDatabase:
         *,
         complete: bool,
         source: str,
+        page_count: int | None = None,
     ) -> None:
         gallery_id = int(archive.stem)
         if str(metadata.get("id")) != str(gallery_id):
@@ -415,6 +416,11 @@ class LibraryDatabase:
             # Names can be updated on a shared taxonomy; refresh all affected records.
             for affected_id in affected_ids:
                 self._update_search(db, affected_id)
+            if page_count is not None:
+                db.execute("INSERT OR REPLACE INTO gallery_page_counts VALUES(?,?,?,?)",
+                           (gallery_id, page_count, stat.st_mtime_ns, stat.st_size))
+        if self.on_catalog_change is not None:
+            self.on_catalog_change()
 
     @staticmethod
     def _resolve_taxonomy(
@@ -496,10 +502,12 @@ class LibraryDatabase:
 
     def delete_gallery(self, gallery_id: str) -> None:
         with self._write_lock, self._connect() as db:
-            db.execute("DELETE FROM galleries WHERE id=?", (int(gallery_id),))
+            changed = db.execute("DELETE FROM galleries WHERE id=?", (int(gallery_id),)).rowcount
             db.execute(
                 "DELETE FROM taxonomies WHERE NOT EXISTS (SELECT 1 FROM gallery_taxonomies gt WHERE gt.taxonomy_id=taxonomies.id AND gt.taxonomy_type=taxonomies.type)"
             )
+        if changed and self.on_catalog_change is not None:
+            self.on_catalog_change()
 
     def pending_ids(self) -> list[str]:
         with self._connect() as db:
@@ -812,7 +820,8 @@ class LibraryIndexer:
             changed = self.database.archive_needs_index(archive)
             needs_count = not changed and not self.database.archive_has_page_count(archive)
         else:
-            changed = known_stamp != (info.st_mtime_ns, info.st_size)
+            changed = (known_stamp != (info.st_mtime_ns, info.st_size)
+                       and self.database.archive_needs_index(archive))
         if changed:
             self.database.index_archive(archive)
         elif needs_count:
@@ -837,7 +846,8 @@ class LibraryIndexer:
         with os.scandir(self.database.storage_dir) as entries:
             paths = [(int(entry.name[:-4]), Path(entry.path)) for entry in entries
                      if re.fullmatch(r"[0-9]{1,18}\.cbz", entry.name) and entry.is_file(follow_symlinks=False)]
-        for key, archive in sorted(paths, reverse=True):
+        # Recover missing downloads before backfilling page counts for known books.
+        for key, archive in sorted(paths, key=lambda item: (item[0] not in known, item[0]), reverse=True):
             if self.stop_event.is_set():
                 return
             self._visit(archive, known.pop(key, (-1, -1)), key in unknown)

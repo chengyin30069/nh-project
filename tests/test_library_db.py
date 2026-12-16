@@ -3,9 +3,11 @@ import json
 import os
 import sqlite3
 import tempfile
+import threading
 import unittest
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
 from server.catalog_api import CatalogAPI
 from server.library_db import LibraryDatabase, LibraryIndexer, parse_gallery_metadata
@@ -191,6 +193,23 @@ class LibraryDatabaseTests(unittest.TestCase):
             self.assertIsNone(database.gallery("200002"))
             self.assertIsNotNone(database.gallery("100001"))
 
+    def test_indexer_recovers_missing_gallery_before_backfilling_existing_archive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            storage = Path(tmp)
+            database = LibraryDatabase(storage)
+            existing = write_gallery(storage, 200002, self.metadata(200002, "Existing archive"))
+            database.index_archive(existing)
+            with database._connect() as db:
+                db.execute("DELETE FROM gallery_page_counts")
+            missed = write_gallery(storage, 100001, self.metadata(100001, "Missed download"))
+            indexer = LibraryIndexer(database, lambda _gallery_id: {}, autostart=False)
+
+            with patch.object(indexer, "_visit", wraps=indexer._visit) as visit:
+                indexer.index_now(repair_remote=False)
+
+            self.assertEqual([call.args[0] for call in visit.call_args_list], [missed, existing])
+            self.assertEqual(database.gallery("100001")["metadata_status"], "complete")
+
     def test_local_pages_use_unified_routes_and_no_upstream_html(self):
         with tempfile.TemporaryDirectory() as tmp:
             storage = Path(tmp)
@@ -237,6 +256,70 @@ class LibraryDatabaseTests(unittest.TestCase):
 
 
 class DownloadMetadataToleranceTests(unittest.TestCase):
+    def test_batch_download_indexes_artist_even_while_background_scan_is_busy(self):
+        started = threading.Event()
+        release = threading.Event()
+
+        def slow_scan(_indexer, **_kwargs):
+            started.set()
+            release.wait(timeout=10)
+
+        class FixtureManager(DownloadManager):
+            def _run_downloader(self, job):
+                folder = self.folder_path(job.gallery_id)
+                folder.mkdir()
+                metadata = {"id": int(job.gallery_id), "title": {"pretty": "Downloaded metadata"}, "tags": [
+                    {"id": 12, "type": "artist", "name": "Alice", "slug": "alice"},
+                ]}
+                (folder / "cover_page.html").write_text(legacy_html(metadata), encoding="utf-8")
+                (folder / "1.jpg").write_bytes(b"image")
+                return 0
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(LibraryIndexer, "index_now", slow_scan):
+            manager = FixtureManager(storage_dir=Path(tmp))
+            library = LocalLibrary(manager, cache_autostart=False, index_autostart=True)
+            try:
+                self.assertTrue(started.wait(timeout=3))
+                ids = ["123456", "123457"]
+                self.assertEqual(manager.batch("download", ids)["counts"]["succeeded"], 2)
+                manager.queue.join()
+                self.assertFalse(release.is_set())
+                self.assertTrue(all(manager.gallery_status(key)["status"] == "succeeded" for key in ids))
+                api = CatalogAPI(library)
+                for route in ("/downloads/", "/downloads/artist/alice/"):
+                    result = api.catalog({"path": [route]})
+                    self.assertCountEqual([item["id"] for item in result["items"]], ids)
+            finally:
+                release.set()
+                library.indexer.close()
+                manager.close()
+                library.cache.close()
+
+    def test_existing_archive_without_metadata_gets_artist_before_success(self):
+        class FixtureLibrary(LocalLibrary):
+            def _fetch_index_metadata(self, gallery_id):
+                return {"id": int(gallery_id), "tags": [
+                    {"id": 12, "type": "artist", "name": "Alice", "slug": "alice"},
+                ]}
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(LibraryIndexer, "_loop"):
+            storage = Path(tmp)
+            write_gallery(storage, 123456)
+            manager = DownloadManager(storage_dir=storage, autostart=False)
+            library = FixtureLibrary(manager, cache_autostart=False, index_autostart=True)
+            try:
+                archive = storage / "123456.cbz"
+                self.assertEqual(library.database.index_archive(archive), "pending")
+                job, _ = manager.submit("123456")
+                self.assertEqual(job.status, "succeeded")
+                self.assertEqual(library.database.taxonomy("artist", "alice")[2], 1)
+                library.indexer._visit(archive, (-1, -1))
+                self.assertEqual(library.database.taxonomy("artist", "alice")[2], 1)
+            finally:
+                library.indexer.close()
+                manager.close()
+                library.cache.close()
+
     def test_successful_download_is_immediately_written_to_database(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -281,7 +364,7 @@ class DownloadMetadataToleranceTests(unittest.TestCase):
             self.assertEqual(library.database.gallery("123456")["title"], "Downloaded metadata")
             self.assertEqual(library.database.gallery("123456")["metadata_status"], "complete")
 
-    def test_metadata_failure_does_not_fail_completed_download(self):
+    def test_catalog_failure_keeps_archive_and_retry_indexes_it(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             storage = root / "nh"
@@ -301,9 +384,42 @@ class DownloadMetadataToleranceTests(unittest.TestCase):
             job, _ = manager.submit("123456")
             manager.queue.join()
 
-            self.assertEqual(manager.get_job(job.job_id).status, "succeeded")
-            self.assertTrue((storage / "123456.cbz").exists())
-            self.assertTrue(any("Metadata pending" in line for line in manager.get_job(job.job_id).logs))
+            self.assertEqual(manager.get_job(job.job_id).status, "failed")
+            self.assertIn("CBZ saved, but library indexing failed", job.error)
+            archive = storage / "123456.cbz"
+            stamp = archive.stat().st_mtime_ns
+
+            library = LocalLibrary(manager, cache_autostart=False)
+            self.addCleanup(library.cache.close)
+            self.addCleanup(manager.close)
+            retry, _ = manager.submit("123456")
+            self.assertEqual(retry.status, "succeeded")
+            self.assertIsNotNone(library.database.gallery("123456"))
+            self.assertEqual(archive.stat().st_mtime_ns, stamp)
+
+    def test_restart_finishes_published_archive_index_before_marking_success(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            storage = Path(tmp)
+            with_manager = DownloadManager(storage_dir=storage, persistent=True, autostart=False)
+            job, _ = with_manager.submit("123456")
+            with_manager._set_status(job, "running")
+            write_gallery(storage, 123456, {"id": 123456, "tags": [
+                {"id": 12, "type": "artist", "name": "Alice", "slug": "alice"},
+            ]})
+            with_manager.close()
+
+            manager = DownloadManager(storage_dir=storage, persistent=True, autostart=False)
+            library = LocalLibrary(manager, cache_autostart=False)
+            try:
+                self.assertEqual(manager.get_job(job.job_id).status, "queued")
+                self.assertIsNone(library.database.gallery("123456"))
+                manager.start()
+                manager.queue.join()
+                self.assertEqual(manager.get_job(job.job_id).status, "succeeded")
+                self.assertEqual(library.database.taxonomy("artist", "alice")[2], 1)
+            finally:
+                manager.close()
+                library.cache.close()
 
 
 class LibraryRestoreTests(unittest.TestCase):
