@@ -227,7 +227,8 @@ class LibraryDatabaseTests(unittest.TestCase):
             self.assertEqual(detail["secondaryTitle"], "猫本")
             artist = next(tag for tag in detail["tags"] if tag["type"] == "artist")
             self.assertEqual((artist["slug"], artist["count"], artist["localCount"]), ("alice", 1001, 1))
-            self.assertEqual(detail["pages"][0]["thumbnail"], "/preview-thumbnail/123456/1")
+            self.assertTrue(detail["pages"][0]["thumbnail"].startswith("/local-thumbnail/123456/1.jpg?v="))
+            self.assertEqual(detail["thumbnail"], detail["pages"][0]["thumbnail"])
             self.assertEqual(reader["image"], "/media/123456/1.jpg")
             self.assertTrue(detail["state"]["downloaded"])
 

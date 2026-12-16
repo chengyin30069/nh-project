@@ -12,6 +12,9 @@ test('reading progress, bookmarks, collections, and storage controls', async ({ 
   await expect.poll(async () => (await (await request.get('_nh-local/api/reading/' + id)).json()).progress?.last_page).toBe('3');
   await page.getByRole('link', {name:'Gallery', exact:true}).click();
   await expect(page.getByRole('link', {name:'Continue reading'})).toHaveAttribute('href', '/nh/g/' + id + '/3/');
+  const preview = page.getByRole('link', {name:'Read page 1', exact:true}).locator('img');
+  await expect(preview).toHaveAttribute('src', new RegExp(`/nh/local-thumbnail/${id}/1\\.png\\?v=`));
+  await expect.poll(() => preview.evaluate(img => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
 
   await page.goto('collections/');
   await page.getByRole('textbox', {name:'Collection name'}).fill('Field notebook');
@@ -33,8 +36,17 @@ test('reading progress, bookmarks, collections, and storage controls', async ({ 
   await expect(collectionDialog).not.toBeVisible();
   await expect(page.getByRole('button', {name:'Delete collection'})).toBeFocused();
 
+  await page.route('**/_nh-local/api/storage', async route => {
+    const response = await route.fetch();
+    const storage = await response.json();
+    await route.fulfill({response, json: {...storage, available_bytes: 2 * 1024 ** 4,
+      database_bytes: 512 * 1024, library_bytes: 8 * 1024 ** 3}});
+  }, {times: 1});
   await page.goto('settings/');
   await expect(page.getByRole('heading', {name:'Storage & performance'})).toBeVisible();
+  await expect(page.getByText('2 TiB', {exact:true})).toBeVisible();
+  await expect(page.getByText('512 KiB', {exact:true})).toBeVisible();
+  await expect(page.getByText(/galleries · 8 GiB/)).toBeVisible();
   await page.getByRole('button', {name:'Low Resource Mode'}).click();
   await expect(page.getByLabel('Download connections')).toHaveValue('8');
   await page.goto('reading/');
@@ -51,4 +63,6 @@ test('reading progress, bookmarks, collections, and storage controls', async ({ 
   await expect(page.getByRole('dialog').getByRole('button', {name:'Cancel'})).toBeFocused();
   await page.getByRole('dialog').getByRole('button', {name:'Clear history'}).click();
   await expect(page.getByText('No reading activity')).toBeVisible();
+  const removed = await request.post('_nh-local/api/batch/delete', {data:{ids:[id]}});
+  expect((await removed.json()).counts.succeeded).toBe(1);
 });

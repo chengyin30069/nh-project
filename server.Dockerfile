@@ -15,6 +15,7 @@ RUN apk add --no-cache \
     ca-certificates \
     procps \
     py3-httpx \
+    py3-pillow \
     py3-yaml \
     python3 \
     wget

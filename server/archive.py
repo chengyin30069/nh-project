@@ -101,6 +101,10 @@ class ArchiveImage:
     def url(self) -> str:
         return f"/media/{self.gallery_id}/{quote(self.key, safe='')}"
 
+    @property
+    def thumbnail_url(self) -> str:
+        return f"/local-thumbnail/{self.gallery_id}/{quote(self.key, safe='')}?v={self.version[-1]}"
+
     def open(self):
         return self.reader.open_image(self)
 

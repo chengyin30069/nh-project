@@ -301,17 +301,14 @@ class CatalogAPI:
             subtitle = record.get("secondary_title")
             tags = [{**tag, "count": tag.get("upstream_count"), "localCount": tag.get("local_count")}
                     for tag in record.get("tags", [])]
-            preview = self.library._detail_preview_metadata(gallery_id, fetch_remote=False)
-            available_thumbnails = {str(page.get("number") or index) for index, page in enumerate(preview.get("pages", []), 1)
-                                    if isinstance(page, dict)}
             pages = [{
                 "number": image.stem,
                 "image": image.url,
-                "thumbnail": f"/preview-thumbnail/{gallery_id}/{image.stem}" if image.stem in available_thumbnails else "",
+                "thumbnail": image.thumbnail_url,
                 **({"entry": index} if manifest.by_page[image.stem] != index else {}),
             } for index, image in enumerate(images)]
             return {"id": gallery_id, "title": title, "secondaryTitle": subtitle, "tags": tags,
-                    "pages": pages, "thumbnail": pages[0]["image"] if pages else "",
+                    "pages": pages, "thumbnail": pages[0]["thumbnail"] if pages else "",
                     "pending": record.get("metadata_status") == "pending", "state": status}
 
         metadata = self.library._preview_metadata(gallery_id)

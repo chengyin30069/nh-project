@@ -22,13 +22,20 @@
   let notice = $state('');
   let busy = $state(false);
   const MiB = 1024 ** 2;
+  const byteUnits = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'];
+  const byteNumber = new Intl.NumberFormat(undefined, {maximumFractionDigits:1});
   const pools = { html: 'HTML and API', preview: 'Previews', extract: 'Legacy extracts' } as const;
   const poolKeys = Object.keys(pools) as (keyof typeof pools)[];
   const labels = { quick: 'Quick integrity check', crc: 'Full CRC check', duplicates: 'Find exact duplicates',
     metadata: 'Metadata repair', backup: 'Back up library database' } as const;
 
   function format(bytes: number) {
-    return new Intl.NumberFormat(undefined, {maximumFractionDigits:1}).format(bytes / MiB) + ' MiB';
+    let unit = 0;
+    while (bytes >= 1024 && unit < byteUnits.length - 1) {
+      bytes /= 1024;
+      unit++;
+    }
+    return `${byteNumber.format(bytes)} ${byteUnits[unit]}`;
   }
 
   async function refresh(updateForm = false) {

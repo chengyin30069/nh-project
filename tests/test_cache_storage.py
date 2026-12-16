@@ -4,8 +4,11 @@ import threading
 import time
 import unittest
 import zipfile
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
+
+from PIL import Image
 
 from server.cache import CacheSettings, LocalCache
 from server.catalog_api import CatalogAPI
@@ -129,4 +132,33 @@ class CacheStorageTests(unittest.TestCase):
             self.assertEqual(reader["nextImage"], "/media/9/10.png")
             self.assertNotEqual(manifest.images[0].version, version)
             version = manifest.images[0].version
+        self.assertFalse(self.manager.local_extract_dir("9").exists())
+
+    def test_local_thumbnail_is_cached_and_invalidated_after_archive_replacement(self):
+        library = LocalLibrary(self.manager, cache_autostart=False)
+        self.addCleanup(library.cache.close)
+        archive = self.manager.archive_path("9")
+        previous_url = None
+        for method, color in ((zipfile.ZIP_STORED, "red"), (zipfile.ZIP_DEFLATED, "blue")):
+            with BytesIO() as png:
+                Image.new("RGB", (1320, 880), color).save(png, "PNG")
+                page = png.getvalue()
+            replacement = archive.with_suffix(".tmp")
+            with zipfile.ZipFile(replacement, "w", compression=method) as output:
+                output.writestr("a/03.png", page)
+            replacement.replace(archive)
+            image = library.media_path("9", "03.png")
+            self.assertNotEqual(image.thumbnail_url, previous_url)
+            previous_url = image.thumbnail_url
+            thumbnail = library.local_thumbnail_path("9", "03.png")
+            data = thumbnail.read_bytes()
+            with Image.open(BytesIO(data)) as rendered:
+                self.assertEqual(rendered.format, "WEBP")
+                self.assertEqual(rendered.size, (440, 293))
+                red, _, blue = rendered.getpixel((10, 10))
+                self.assertEqual(red > blue, color == "red")
+            with patch.object(library.archives, "open_image", side_effect=AssertionError("cache hit reopened CBZ")):
+                self.assertEqual(thumbnail.read_bytes(), data)
+            self.assertEqual(image.read_bytes(), page)
+        self.assertIsNone(library.local_thumbnail_path("9", "../03.png"))
         self.assertFalse(self.manager.local_extract_dir("9").exists())

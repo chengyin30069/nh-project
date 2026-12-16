@@ -167,9 +167,8 @@ class CatalogRouteTests(unittest.TestCase):
                 self.assertEqual([item["id"] for item in json.loads(body)["items"]], ["100", "9"])
                 _, body = get(api + "?path=/downloads/random/")
                 self.assertEqual(len(json.loads(body)["items"]), 2)
-                with patch.object(library, "_detail_preview_metadata", return_value={}):
-                    _, body = get(api + "/g/9")
-                    self.assertTrue(json.loads(body)["state"]["downloaded"])
+                _, body = get(api + "/g/9")
+                self.assertTrue(json.loads(body)["state"]["downloaded"])
                 with patch.object(library, "_preview_metadata", return_value={"pages": [{"number": 1}]}):
                     _, body = get(api + "/g/999/1")
                     self.assertEqual(json.loads(body)["nextImage"], "")

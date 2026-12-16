@@ -29,9 +29,12 @@ from collections import deque
 from dataclasses import dataclass, field
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
 from pathlib import Path
 from typing import Iterable
 from urllib.parse import parse_qs, quote, unquote, urlparse
+
+from PIL import Image, ImageOps
 
 try:
     from server.archive import ArchiveImage, ArchiveReader, IMAGE_SUFFIXES, ZIP_ERRORS, cover_html, open_archive, revision
@@ -60,6 +63,7 @@ FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
 APP_ASSET_PREFIX = "/_nh-local/app/assets/"
 BRAND_LOGO_PATH = PROJECT_ROOT / "logo.png"
 DEFAULT_LOGO_PATH = PROJECT_ROOT / "server" / "static" / "nhentai-logo.svg"
+mimetypes.add_type("image/webp", ".webp")
 DEFAULT_ALLOWED_NETWORKS = (
     "192.168.50.0/24",
     "127.0.0.1/32",
@@ -74,6 +78,7 @@ GALLERY_READER_RE = re.compile(r"^/g/([0-9]+)/([0-9]+)/?$")
 LOCAL_GALLERY_PAGE_RE = re.compile(r"^/downloads/g/([0-9]+)/?$")
 LOCAL_GALLERY_READER_RE = re.compile(r"^/downloads/g/([0-9]+)/([0-9]+)/?$")
 MEDIA_RE = re.compile(r"^/media/([0-9]+)/([^/]+)$")
+LOCAL_THUMB_RE = re.compile(r"^/local-thumbnail/([0-9]+)/([^/]+)$")
 CATALOG_THUMB_RE = re.compile(r"^/catalog-thumbnail/([0-9]+)$")
 PREVIEW_MEDIA_RE = re.compile(r"^/preview-media/([0-9]+)/([0-9]+)$")
 PREVIEW_THUMB_RE = re.compile(r"^/preview-thumbnail/([0-9]+)/([0-9]+)$")
@@ -844,6 +849,7 @@ class LocalLibrary:
         self._last_random_ids: tuple[str, ...] = ()
         self._random_lock = threading.Lock()
         low_resource = self.env.get("NH_LOW_RESOURCE_MODE", "").lower() in {"1", "true"}
+        self.thumbnail_slots = threading.BoundedSemaphore(1 if low_resource else 2)
         self.events = EventFeed(limit=4 if low_resource else 8)
         self.database = LibraryDatabase(manager.storage_dir, on_catalog_change=lambda: self.events.publish("catalog"))
         self.manager.change_callback = self.events.publish
@@ -1001,6 +1007,33 @@ class LocalLibrary:
 
     def media_path(self, gallery_id: str, filename: str) -> ArchiveImage | None:
         return self.archives.manifest(gallery_id).by_name.get(filename)
+
+    def local_thumbnail_path(self, gallery_id: str, filename: str) -> CachedImage | None:
+        image = self.media_path(gallery_id, filename)
+        if image is None:
+            return None
+        key = hashlib.sha256(repr((image.version, image.member)).encode()).hexdigest()
+        target = self.manager.local_preview_dir(gallery_id) / "local-thumbnails" / f"{key}.webp"
+        return CachedImage(self.cache, target, lambda: self._render_thumbnail(image))
+
+    def _render_thumbnail(self, image: ArchiveImage) -> bytes:
+        with self.thumbnail_slots:
+            with image.open() as (source, size, *_):
+                if size > 16 * 1024 * 1024:
+                    raise ValueError("page is too large to generate a thumbnail")
+                original = BytesIO(source.read())
+            try:
+                with Image.open(original, formats=("JPEG", "PNG", "WEBP", "GIF")) as page:
+                    if page.width * page.height > 16_000_000:
+                        raise ValueError("page has too many pixels to generate a thumbnail")
+                    page.thumbnail((440, 440))
+                    ImageOps.exif_transpose(page, in_place=True)
+                    mode = "RGBA" if page.has_transparency_data else "RGB"
+                    target = BytesIO()
+                    page.convert(mode).save(target, "WEBP", quality=78, method=1)
+                    return target.getvalue()
+            except Image.DecompressionBombError as exc:
+                raise ValueError("page has too many pixels to generate a thumbnail") from exc
 
     def catalog_thumbnail_path(self, gallery_id: str) -> ArchiveImage | None:
         images = self.archives.manifest(gallery_id).images
@@ -1203,13 +1236,11 @@ class LocalLibrary:
                           "thumbnail": f"galleries/{media_id}/{number}t{suffix}"})
         return {**metadata, "pages": pages}
 
-    def _detail_preview_metadata(self, gallery_id: str, *, fetch_remote: bool = True) -> dict[str, object]:
+    def _detail_preview_metadata(self, gallery_id: str) -> dict[str, object]:
         source = self._archive_cover_html(gallery_id) or ""
         try:
             return self._normalize_preview_metadata(parse_gallery_metadata(source, gallery_id), gallery_id)
         except ValueError:
-            if not fetch_remote:
-                return {}
             return self._preview_metadata(gallery_id)
 
     def _fetch_cdn_image(self, remote_path: str, page_number: int) -> bytes:
@@ -1522,6 +1553,7 @@ def make_library_handler(
             for rule, resolve, max_age in (
                 (CATALOG_THUMB_RE, library.catalog_thumbnail_path, 3600),
                 (MEDIA_RE, library.media_path, 3600),
+                (LOCAL_THUMB_RE, library.local_thumbnail_path, 86400),
                 (PREVIEW_MEDIA_RE, library.preview_media_path, 3600),
                 (PREVIEW_THUMB_RE, library.preview_thumbnail_path, 86400),
             ):
@@ -1539,7 +1571,8 @@ def make_library_handler(
                 self._send_file(image, cache_control=f"private, max-age={max_age}")
                 return
 
-            if path.startswith(("/api/", "/_nh-local/", "/media/", "/catalog-thumbnail/", "/preview-media/", "/preview-thumbnail/")):
+            if path.startswith(("/api/", "/_nh-local/", "/media/", "/local-thumbnail/", "/catalog-thumbnail/",
+                                "/preview-media/", "/preview-thumbnail/")):
                 self._send_text("not found", status=HTTPStatus.NOT_FOUND)
                 return
 
