@@ -40,3 +40,7 @@ cache:
   preview_max_age_seconds: 86400
   preview_max_bytes: 2147483648
   sweep_interval_seconds: 3600
+  eviction_target_percent: 50
+  access_flush_interval_seconds: 30
+  eviction_batch_entries: 128
+  min_free_bytes: 67108864

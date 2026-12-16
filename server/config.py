@@ -29,6 +29,10 @@ CONFIG_KEYS = {
         "preview_max_age_seconds",
         "preview_max_bytes",
         "sweep_interval_seconds",
+        "eviction_target_percent",
+        "access_flush_interval_seconds",
+        "eviction_batch_entries",
+        "min_free_bytes",
     },
 }
 
@@ -54,6 +58,10 @@ ENV_FIELDS = {
     ("cache", "preview_max_age_seconds"): "NH_PREVIEW_CACHE_MAX_AGE_SECONDS",
     ("cache", "preview_max_bytes"): "NH_PREVIEW_CACHE_MAX_BYTES",
     ("cache", "sweep_interval_seconds"): "NH_CACHE_SWEEP_INTERVAL_SECONDS",
+    ("cache", "eviction_target_percent"): "NH_CACHE_EVICTION_TARGET_PERCENT",
+    ("cache", "access_flush_interval_seconds"): "NH_CACHE_ACCESS_FLUSH_INTERVAL_SECONDS",
+    ("cache", "eviction_batch_entries"): "NH_CACHE_EVICTION_BATCH_ENTRIES",
+    ("cache", "min_free_bytes"): "NH_CACHE_MIN_FREE_BYTES",
 }
 
 
@@ -160,3 +168,5 @@ def _validate_config(config: dict[str, Any]) -> None:
                 continue
             if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
                 raise ValueError(f"{section}.{name} must be a positive integer")
+            if name == "eviction_target_percent" and value > 99:
+                raise ValueError("cache.eviction_target_percent must be from 1 through 99")

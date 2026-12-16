@@ -9,13 +9,14 @@ import re
 import sqlite3
 import threading
 import time
-import zipfile
 from pathlib import Path
 from typing import Callable
 
 try:
+    from server.archive import cover_html
     from server.search import normalize, words, load_aliases, query_concepts, spelling_limit, close_spelling
 except ModuleNotFoundError:
+    from archive import cover_html
     from search import normalize, words, load_aliases, query_concepts, spelling_limit, close_spelling
 
 
@@ -246,12 +247,7 @@ class LibraryDatabase:
 
     @staticmethod
     def archive_source(archive: Path) -> str:
-        try:
-            with zipfile.ZipFile(archive) as zf:
-                candidates = [name for name in zf.namelist() if Path(name).name == "cover_page.html"]
-                return zf.read(sorted(candidates)[0]).decode("utf-8", "replace") if candidates else ""
-        except (OSError, zipfile.BadZipFile, KeyError):
-            return ""
+        return cover_html(archive)
 
     def archive_needs_index(self, archive: Path) -> bool:
         try:

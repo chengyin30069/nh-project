@@ -6,6 +6,9 @@ from __future__ import annotations
 import argparse
 import hashlib
 import html
+import weakref
+from contextlib import ExitStack
+from email.utils import formatdate, parsedate_to_datetime
 import ipaddress
 import json
 import mimetypes
@@ -30,10 +33,14 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 try:
+    from server.archive import ArchiveImage, ArchiveReader, IMAGE_SUFFIXES, ZIP_ERRORS, cover_html, open_archive, revision
+    from server.cache import CacheSettings, CachedImage, LocalCache
     from server.library_db import GALLERY_TYPES, LibraryDatabase, LibraryIndexer, parse_gallery_metadata
     from server.catalog_api import CatalogAPI, DIRECTORIES, TAXONOMY
     from server.config import config_environment, find_config_path, load_yaml_config
 except ModuleNotFoundError:  # Direct execution: python3 server/nh_server.py
+    from archive import ArchiveImage, ArchiveReader, IMAGE_SUFFIXES, ZIP_ERRORS, cover_html, open_archive, revision
+    from cache import CacheSettings, CachedImage, LocalCache
     from library_db import GALLERY_TYPES, LibraryDatabase, LibraryIndexer, parse_gallery_metadata
     from catalog_api import CatalogAPI, DIRECTORIES, TAXONOMY
     from config import config_environment, find_config_path, load_yaml_config
@@ -68,7 +75,6 @@ BRAND_HEAD_HTML = (
     '<link rel="apple-touch-icon" href="/logo.png">'
     '<meta name="theme-color" content="#008edb">'
 )
-IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".gif", ".webp"}
 ROOT_URL_ATTRIBUTE_RE = re.compile(
     r'(?P<prefix>\s(?:href|src|action|poster|data-upstream-href|data-local-href|data-nh-fallback-src)\s*=\s*["\'])(?P<url>/(?!/)[^"\']*)(?P<suffix>["\'])',
     re.IGNORECASE,
@@ -77,7 +83,6 @@ ABS_NHENTAI_HREF_RE = re.compile(
     r'(?P<prefix>\s(?:href|action)=["\'])https://nhentai\.net(?P<url>/[^"\']*)(?P<suffix>["\'])',
     re.IGNORECASE,
 )
-IMAGE_INDEX_FILENAME = ".images.json"
 def is_valid_gallery_id(value: object) -> bool:
     return isinstance(value, str) and bool(GALLERY_ID_RE.fullmatch(value))
 
@@ -226,7 +231,7 @@ class DownloadManager:
 
         self.jobs: dict[str, Job] = {}
         self.active_by_gallery_id: dict[str, str] = {}
-        self.gallery_locks: dict[str, threading.RLock] = {}
+        self.gallery_locks = weakref.WeakValueDictionary()
         self.queued_job_ids: deque[str] = deque()
         self.recent_job_ids: deque[str] = deque(maxlen=30)
         self.lock = threading.RLock()
@@ -234,6 +239,7 @@ class DownloadManager:
         self.worker: threading.Thread | None = None
         self.archive_ready_callback = None
         self.gallery_deleted_callback = None
+        self.cache = None
         if autostart:
             self.start()
 
@@ -344,10 +350,6 @@ class DownloadManager:
         deleted_paths: list[str] = []
         for path in (
             self.folder_path(gallery_id),
-            self.local_html_dir(gallery_id),
-            self.local_metadata_path(gallery_id),
-            self.local_extract_dir(gallery_id),
-            self.local_preview_dir(gallery_id),
             self.archive_path(gallery_id),
         ):
             if path.is_dir():
@@ -356,6 +358,12 @@ class DownloadManager:
             elif path.exists():
                 path.unlink()
                 deleted_paths.append(str(path))
+        cache = self.cache or LocalCache(self, CacheSettings(), autostart=False)
+        try:
+            deleted_paths.extend(cache.remove_gallery(gallery_id))
+        finally:
+            if self.cache is None:
+                cache.close()
         if self.gallery_deleted_callback is not None:
             self.gallery_deleted_callback(gallery_id)
 
@@ -514,11 +522,25 @@ class DownloadManager:
         temp_archive = archive.with_name(f".{archive.name}.{job.job_id}.tmp")
         self._append_log(job, f"Packaging {archive.name}")
         try:
-            with zipfile.ZipFile(temp_archive, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            with zipfile.ZipFile(temp_archive, "x", compression=zipfile.ZIP_STORED) as zf:
                 for path in sorted(folder.rglob("*")):
-                    if path.is_file():
-                        zf.write(path, path.relative_to(folder))
-            os.replace(temp_archive, archive)
+                    if not path.is_symlink() and path.is_file():
+                        method = zipfile.ZIP_STORED if path.suffix.lower() in IMAGE_SUFFIXES else zipfile.ZIP_DEFLATED
+                        zf.write(path, path.relative_to(folder), compress_type=method)
+            with open_archive(temp_archive) as (zf, _info):
+                if not any(Path(item.filename).suffix.lower() in IMAGE_SUFFIXES for item in zf.filelist):
+                    raise ValueError("download contains no images")
+                if zf.testzip() is not None:
+                    raise ValueError("CBZ checksum validation failed")
+            with temp_archive.open("rb") as source:
+                os.fsync(source.fileno())
+            with self.gallery_lock(job.gallery_id):
+                os.replace(temp_archive, archive)
+                directory = os.open(archive.parent, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(directory)
+                finally:
+                    os.close(directory)
             shutil.rmtree(folder)
             self._append_log(job, f"Created {archive}")
             if self.archive_ready_callback is not None:
@@ -529,215 +551,6 @@ class DownloadManager:
         except Exception:
             temp_archive.unlink(missing_ok=True)
             raise
-
-
-@dataclass(frozen=True)
-class CacheSettings:
-    html_ttl_seconds: int = 15 * 60
-    api_ttl_seconds: int = 60
-    html_max_age_seconds: int = 7 * 24 * 60 * 60
-    html_max_bytes: int = 512 * 1024 * 1024
-    extract_max_bytes: int = 5 * 1024 * 1024 * 1024
-    preview_max_age_seconds: int = 24 * 60 * 60
-    preview_max_bytes: int = 2 * 1024 * 1024 * 1024
-    sweep_interval_seconds: int = 60 * 60
-
-    @classmethod
-    def from_env(cls, env: dict[str, str]) -> "CacheSettings":
-        names = {
-            "html_ttl_seconds": "NH_HTML_CACHE_TTL_SECONDS",
-            "api_ttl_seconds": "NH_API_CACHE_TTL_SECONDS",
-            "html_max_age_seconds": "NH_HTML_CACHE_MAX_AGE_SECONDS",
-            "html_max_bytes": "NH_HTML_CACHE_MAX_BYTES",
-            "extract_max_bytes": "NH_EXTRACT_CACHE_MAX_BYTES",
-            "preview_max_age_seconds": "NH_PREVIEW_CACHE_MAX_AGE_SECONDS",
-            "preview_max_bytes": "NH_PREVIEW_CACHE_MAX_BYTES",
-            "sweep_interval_seconds": "NH_CACHE_SWEEP_INTERVAL_SECONDS",
-        }
-        values: dict[str, int] = {}
-        defaults = cls()
-        for field_name, env_name in names.items():
-            raw = env.get(env_name)
-            value = int(raw) if raw is not None else getattr(defaults, field_name)
-            if value <= 0:
-                raise ValueError(f"{env_name} must be greater than zero")
-            values[field_name] = value
-        return cls(**values)
-
-
-class LocalCache:
-    """Bounded HTML and extracted-image cache rooted inside the library."""
-
-    def __init__(self, manager: DownloadManager, settings: CacheSettings, *, autostart: bool = True) -> None:
-        self.manager = manager
-        self.settings = settings
-        self.lock = threading.RLock()
-        self.stop_event = threading.Event()
-        self.worker: threading.Thread | None = None
-        if autostart:
-            self.worker = threading.Thread(target=self._sweep_loop, name="nh-cache-sweeper", daemon=True)
-            self.worker.start()
-
-    def proxy_path(self, path_with_query: str) -> Path:
-        digest = hashlib.sha256(path_with_query.encode("utf-8")).hexdigest()
-        return self.manager.local_cache_root() / "proxy" / f"{digest}.html"
-
-    def api_path(self, path_with_query: str) -> Path:
-        digest = hashlib.sha256(path_with_query.encode("utf-8")).hexdigest()
-        return self.manager.local_cache_root() / "proxy" / f"api-{digest}.json"
-
-    def read_bytes(self, path: Path, ttl_seconds: int) -> tuple[bytes, bool] | None:
-        try:
-            stat = path.stat()
-            data = path.read_bytes()
-        except FileNotFoundError:
-            return None
-        now = time.time()
-        try:
-            os.utime(path, (now, stat.st_mtime))
-        except FileNotFoundError:
-            pass
-        return data, now - stat.st_mtime <= ttl_seconds
-
-    def read_html(self, path: Path) -> tuple[str, bool] | None:
-        try:
-            stat = path.stat()
-            source = path.read_text(encoding="utf-8", errors="replace")
-        except FileNotFoundError:
-            return None
-        now = time.time()
-        try:
-            os.utime(path, (now, stat.st_mtime))
-        except FileNotFoundError:
-            pass
-        return source, now - stat.st_mtime <= self.settings.html_ttl_seconds
-
-    def write_html(self, path: Path, source: str) -> None:
-        self.write_bytes(path, source.encode("utf-8"))
-
-    def write_bytes(self, path: Path, data: bytes) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
-        temp.write_bytes(data)
-        os.replace(temp, path)
-        self.cleanup()
-
-    def touch_extract(self, extract_dir: Path) -> None:
-        marker = extract_dir / ".complete"
-        if marker.exists():
-            try:
-                marker.touch()
-            except FileNotFoundError:
-                pass
-
-    def cleanup(self, *, protect_extract: str | None = None) -> None:
-        if not self.lock.acquire(blocking=False):
-            return
-        try:
-            self._cleanup_html()
-            self._cleanup_extract(protect_extract=protect_extract)
-            self._cleanup_preview()
-        finally:
-            self.lock.release()
-
-    def _cleanup_html(self) -> None:
-        root = self.manager.local_cache_root()
-        files: list[tuple[float, int, Path]] = []
-        now = time.time()
-        for name in ("html", "metadata", "proxy"):
-            directory = root / name
-            if not directory.exists():
-                continue
-            for path in directory.rglob("*"):
-                if not path.is_file() or path.name.startswith("."):
-                    continue
-                try:
-                    stat = path.stat()
-                except FileNotFoundError:
-                    continue
-                last_used = max(stat.st_atime, stat.st_mtime)
-                if now - last_used > self.settings.html_max_age_seconds:
-                    path.unlink(missing_ok=True)
-                    continue
-                files.append((last_used, stat.st_size, path))
-        total = sum(item[1] for item in files)
-        for _last_used, size, path in sorted(files):
-            if total <= self.settings.html_max_bytes:
-                break
-            try:
-                path.unlink()
-                total -= size
-            except FileNotFoundError:
-                pass
-
-    def _cleanup_extract(self, *, protect_extract: str | None = None) -> None:
-        root = self.manager.local_cache_root() / "extract"
-        if not root.exists():
-            return
-        entries: list[tuple[float, int, Path]] = []
-        for directory in root.iterdir():
-            if not directory.is_dir() or directory.name.startswith("."):
-                continue
-            marker = directory / ".complete"
-            try:
-                last_used = marker.stat().st_mtime
-            except FileNotFoundError:
-                last_used = directory.stat().st_mtime
-            size = sum(path.stat().st_size for path in directory.rglob("*") if path.is_file())
-            entries.append((last_used, size, directory))
-        total = sum(item[1] for item in entries)
-        for _last_used, size, directory in sorted(entries):
-            if total <= self.settings.extract_max_bytes:
-                break
-            gallery_id = directory.name
-            if gallery_id == protect_extract:
-                continue
-            lock = self.manager.gallery_lock(gallery_id)
-            if not lock.acquire(blocking=False):
-                continue
-            try:
-                if directory.exists():
-                    shutil.rmtree(directory)
-                    total -= size
-            finally:
-                lock.release()
-
-    def _cleanup_preview(self) -> None:
-        root = self.manager.local_cache_root() / "preview"
-        if not root.exists():
-            return
-        now = time.time()
-        files: list[tuple[float, int, Path]] = []
-        for path in root.rglob("*"):
-            if not path.is_file() or path.name.startswith("."):
-                continue
-            try:
-                stat = path.stat()
-            except FileNotFoundError:
-                continue
-            last_used = max(stat.st_atime, stat.st_mtime)
-            if now - last_used > self.settings.preview_max_age_seconds:
-                path.unlink(missing_ok=True)
-                continue
-            files.append((last_used, stat.st_size, path))
-        total = sum(item[1] for item in files)
-        for _last_used, size, path in sorted(files):
-            if total <= self.settings.preview_max_bytes:
-                break
-            try:
-                path.unlink()
-                total -= size
-            except FileNotFoundError:
-                pass
-        for directory in sorted((path for path in root.rglob("*") if path.is_dir()), reverse=True):
-            try:
-                directory.rmdir()
-            except OSError:
-                pass
-
-    def _sweep_loop(self) -> None:
-        while not self.stop_event.wait(self.settings.sweep_interval_seconds):
-            self.cleanup()
 
 
 @dataclass(frozen=True)
@@ -816,8 +629,8 @@ class LocalLibrary:
             cache_settings or CacheSettings.from_env(self.env),
             autostart=cache_autostart,
         )
-        self._image_indexes: dict[str, tuple[int, tuple[Path, ...]]] = {}
-        self._image_index_lock = threading.Lock()
+        self.manager.cache = self.cache
+        self.archives = ArchiveReader(manager)
         self._last_random_ids: tuple[str, ...] = ()
         self._random_lock = threading.Lock()
         self.database = LibraryDatabase(manager.storage_dir)
@@ -858,7 +671,7 @@ class LocalLibrary:
             self._last_random_ids = current_ids
         return records
 
-    def preview_media_path(self, gallery_id: str, page: str) -> Path | None:
+    def preview_media_path(self, gallery_id: str, page: str) -> ArchiveImage | CachedImage | None:
         if self.manager.archive_path(gallery_id).exists():
             return self.page_image_path(gallery_id, page)
         metadata = self._preview_metadata(gallery_id)
@@ -875,25 +688,9 @@ class LocalLibrary:
         if suffix not in IMAGE_SUFFIXES:
             return None
         target = self.manager.local_preview_dir(gallery_id) / f"{page_number}{suffix}"
-        try:
-            if target.is_file():
-                target.touch()
-                return target
-        except FileNotFoundError:
-            pass
-        with self.manager.gallery_lock(gallery_id):
-            if target.is_file():
-                target.touch()
-                return target
-            data = self._fetch_cdn_image(remote_path, page_number)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            temp = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
-            temp.write_bytes(data)
-            os.replace(temp, target)
-        self.cache.cleanup()
-        return target
+        return CachedImage(self.cache, target, lambda: self._fetch_cdn_image(remote_path, page_number))
 
-    def preview_thumbnail_path(self, gallery_id: str, page: str) -> Path | None:
+    def preview_thumbnail_path(self, gallery_id: str, page: str) -> CachedImage | None:
         metadata = self._detail_preview_metadata(gallery_id)
         pages = metadata.get("pages")
         if not isinstance(pages, list):
@@ -913,23 +710,7 @@ class LocalLibrary:
         if suffix not in IMAGE_SUFFIXES:
             return None
         target = self.manager.local_preview_dir(gallery_id) / "thumbnails" / f"{page_number}{suffix}"
-        try:
-            if target.is_file():
-                target.touch()
-                return target
-        except FileNotFoundError:
-            pass
-        with self.manager.gallery_lock(f"preview-thumbnail-{gallery_id}-{page_number}"):
-            if target.is_file():
-                target.touch()
-                return target
-            data = self._fetch_cdn_thumbnail(remote_path, page_number)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            temp = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
-            temp.write_bytes(data)
-            os.replace(temp, target)
-        self.cache.cleanup()
-        return target
+        return CachedImage(self.cache, target, lambda: self._fetch_cdn_thumbnail(remote_path, page_number))
 
     def proxy_html(self, path_with_query: str) -> str:
         if not self.is_public_html_path(path_with_query):
@@ -967,14 +748,16 @@ class LocalLibrary:
             return ProxyResponse(cached[0], "application/json; charset=utf-8", stale=True)
         return ProxyResponse(response.data, response.content_type, response.status)
 
-    def page_image_path(self, gallery_id: str, page: str) -> Path | None:
-        return next((path for path in self._gallery_images(gallery_id) if path.stem == page), None)
+    def page_image_path(self, gallery_id: str, page: str) -> ArchiveImage | None:
+        manifest = self.archives.manifest(gallery_id)
+        index = manifest.by_page.get(page)
+        return manifest.images[index] if index is not None else None
 
-    def media_path(self, gallery_id: str, filename: str) -> Path | None:
-        return next((path for path in self._gallery_images(gallery_id) if path.name == filename), None)
+    def media_path(self, gallery_id: str, filename: str) -> ArchiveImage | None:
+        return self.archives.manifest(gallery_id).by_name.get(filename)
 
-    def catalog_thumbnail_path(self, gallery_id: str) -> Path | None:
-        images = self._gallery_images(gallery_id)
+    def catalog_thumbnail_path(self, gallery_id: str) -> ArchiveImage | None:
+        images = self.archives.manifest(gallery_id).images
         return images[0] if images else None
 
     def rewrite_html(self, source: str, *, stale: bool = False) -> str:
@@ -1133,9 +916,9 @@ class LocalLibrary:
     def _preview_metadata(self, gallery_id: str) -> dict[str, object]:
         path = self.manager.local_preview_dir(gallery_id) / "metadata.json"
         try:
-            metadata = self._normalize_preview_metadata(json.loads(path.read_bytes()), gallery_id)
-            path.touch()
-            return metadata
+            cached = self.cache.read_bytes(path, self.cache.settings.preview_max_age_seconds)
+            if cached is not None:
+                return self._normalize_preview_metadata(json.loads(cached[0]), gallery_id)
         except (OSError, ValueError):
             pass
         try:
@@ -1145,20 +928,17 @@ class LocalLibrary:
             metadata = self._normalize_preview_metadata(json.loads(response.data), gallery_id)
         except (OSError, RuntimeError, ValueError) as api_error:
             try:
-                metadata = self._normalize_preview_metadata(
-                    json.loads(self.manager.local_metadata_path(gallery_id).read_bytes()), gallery_id
-                )
+                cached = self.cache.read_bytes(self.manager.local_metadata_path(gallery_id), self.cache.settings.html_ttl_seconds)
+                if cached is None:
+                    raise FileNotFoundError(gallery_id)
+                metadata = self._normalize_preview_metadata(json.loads(cached[0]), gallery_id)
             except (OSError, ValueError):
                 cached_html = self.manager.local_html_dir(gallery_id) / "cover_page.html"
                 cached = self.cache.read_html(cached_html)
                 if cached is None:
                     raise api_error
                 metadata = self._normalize_preview_metadata(parse_gallery_metadata(cached[0], gallery_id), gallery_id)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
-        temp.write_text(json.dumps(metadata, ensure_ascii=False), encoding="utf-8")
-        os.replace(temp, path)
-        self.cache.cleanup()
+        self.cache.write_bytes(path, json.dumps(metadata, ensure_ascii=False).encode("utf-8"))
         return metadata
 
     @staticmethod
@@ -1226,120 +1006,9 @@ class LocalLibrary:
                 last_error = exc
         raise RuntimeError(f"all preview image servers failed: {last_error}")
 
-    def _ensure_extracted(self, gallery_id: str) -> Path | None:
-        archive = self.manager.archive_path(gallery_id)
-        if not archive.exists():
-            return None
-        with self.manager.gallery_lock(gallery_id):
-            extract_dir = self.manager.local_extract_dir(gallery_id)
-            marker = extract_dir / ".complete"
-            if marker.exists():
-                self.cache.touch_extract(extract_dir)
-                return extract_dir
-            temp_dir = extract_dir.with_name(f".{gallery_id}.{uuid.uuid4().hex}.tmp")
-            temp_dir.mkdir(parents=True, exist_ok=True)
-            try:
-                with zipfile.ZipFile(archive) as zf:
-                    members = [
-                        member
-                        for member in zf.infolist()
-                        if not member.is_dir() and Path(member.filename).suffix.lower() in IMAGE_SUFFIXES
-                    ]
-                    max_uncompressed = max(archive.stat().st_size * 20, 1024 * 1024 * 1024)
-                    if sum(member.file_size for member in members) > max_uncompressed:
-                        raise ValueError("CBZ expanded size exceeds safety limit")
-                    for member in members:
-                        target = temp_dir / member.filename
-                        try:
-                            target.resolve().relative_to(temp_dir.resolve())
-                        except ValueError:
-                            continue
-                        target.parent.mkdir(parents=True, exist_ok=True)
-                        with zf.open(member) as source, target.open("wb") as output:
-                            shutil.copyfileobj(source, output)
-                self._write_image_index(temp_dir, self._scan_gallery_images(temp_dir))
-                (temp_dir / ".complete").write_text("ok\n", encoding="utf-8")
-                if extract_dir.exists():
-                    shutil.rmtree(extract_dir)
-                os.replace(temp_dir, extract_dir)
-            except Exception:
-                shutil.rmtree(temp_dir, ignore_errors=True)
-                raise
-        self.cache.cleanup(protect_extract=gallery_id)
-        return extract_dir
+    def _archive_cover_html(self, gallery_id: str) -> str:
+        return cover_html(self.manager.archive_path(gallery_id))
 
-    def _archive_cover_html(self, gallery_id: str) -> str | None:
-        archive = self.manager.archive_path(gallery_id)
-        if not archive.exists():
-            return None
-        try:
-            with zipfile.ZipFile(archive) as zf:
-                candidates = [name for name in zf.namelist() if Path(name).name == "cover_page.html"]
-                if not candidates:
-                    return None
-                return zf.read(sorted(candidates)[0]).decode("utf-8", "replace")
-        except (OSError, zipfile.BadZipFile, KeyError):
-            return None
-
-    def _gallery_images(self, gallery_id: str) -> list[Path]:
-        extract_dir = self._ensure_extracted(gallery_id)
-        if extract_dir is None:
-            return []
-        index_path = extract_dir / IMAGE_INDEX_FILENAME
-        try:
-            index_stamp = index_path.stat().st_mtime_ns
-        except FileNotFoundError:
-            index_stamp = None
-        with self._image_index_lock:
-            cached = self._image_indexes.get(gallery_id)
-        if cached is not None and cached[0] == index_stamp:
-            return list(cached[1])
-
-        images = self._read_image_index(extract_dir, index_path)
-        if images is None:
-            with self.manager.gallery_lock(gallery_id):
-                images = self._read_image_index(extract_dir, index_path)
-                if images is None:
-                    images = self._scan_gallery_images(extract_dir)
-                    self._write_image_index(extract_dir, images)
-        index_stamp = index_path.stat().st_mtime_ns
-        with self._image_index_lock:
-            self._image_indexes[gallery_id] = (index_stamp, tuple(images))
-        return images
-
-    def _scan_gallery_images(self, extract_dir: Path) -> list[Path]:
-        images = [
-            path
-            for path in extract_dir.rglob("*")
-            if path.is_file() and path.suffix.lower() in IMAGE_SUFFIXES and path.stem.isdigit()
-        ]
-        return sorted(images, key=lambda path: (int(path.stem), path.name, path.as_posix()))
-
-    def _read_image_index(self, extract_dir: Path, index_path: Path) -> list[Path] | None:
-        try:
-            entries = json.loads(index_path.read_text(encoding="utf-8"))
-        except (FileNotFoundError, json.JSONDecodeError, OSError):
-            return None
-        if not isinstance(entries, list) or not all(isinstance(entry, str) for entry in entries):
-            return None
-        images: list[Path] = []
-        for entry in entries:
-            path = extract_dir / entry
-            try:
-                path.resolve().relative_to(extract_dir.resolve())
-            except ValueError:
-                return None
-            if not path.is_file() or path.suffix.lower() not in IMAGE_SUFFIXES:
-                return None
-            images.append(path)
-        return images
-
-    def _write_image_index(self, extract_dir: Path, images: list[Path]) -> None:
-        index_path = extract_dir / IMAGE_INDEX_FILENAME
-        entries = [path.relative_to(extract_dir).as_posix() for path in images]
-        temp = index_path.with_name(f".{index_path.name}.{uuid.uuid4().hex}.tmp")
-        temp.write_text(json.dumps(entries, ensure_ascii=False), encoding="utf-8")
-        os.replace(temp, index_path)
 
 def make_handler(
     manager: DownloadManager,
@@ -1590,51 +1259,24 @@ def make_library_handler(
                     self._send_text(f"upstream API fetch failed: {exc}", status=HTTPStatus.BAD_GATEWAY)
                 return
 
-            catalog_thumbnail_match = CATALOG_THUMB_RE.fullmatch(path)
-            if catalog_thumbnail_match:
-                thumbnail_path = library.catalog_thumbnail_path(catalog_thumbnail_match.group(1))
-                if thumbnail_path is None:
-                    self._send_text("not found", status=HTTPStatus.NOT_FOUND)
-                    return
-                self._send_file(thumbnail_path, cache_control="private, max-age=3600")
-                return
-
-            media_match = MEDIA_RE.fullmatch(path)
-            if media_match:
-                gallery_id, filename = media_match.groups()
-                media_path = library.media_path(gallery_id, unquote(filename))
-                if media_path is None:
-                    self._send_text("not found", status=HTTPStatus.NOT_FOUND)
-                    return
-                self._send_file(media_path, cache_control="private, max-age=3600")
-                return
-
-            preview_match = PREVIEW_MEDIA_RE.fullmatch(path)
-            if preview_match:
-                gallery_id, page = preview_match.groups()
+            for rule, resolve, max_age in (
+                (CATALOG_THUMB_RE, library.catalog_thumbnail_path, 3600),
+                (MEDIA_RE, library.media_path, 3600),
+                (PREVIEW_MEDIA_RE, library.preview_media_path, 3600),
+                (PREVIEW_THUMB_RE, library.preview_thumbnail_path, 86400),
+            ):
+                match = rule.fullmatch(path)
+                if match is None:
+                    continue
                 try:
-                    preview_path = library.preview_media_path(gallery_id, page)
-                except Exception as exc:  # noqa: BLE001 - report preview fetch failures to the browser.
-                    self._send_text(f"preview fetch failed: {exc}", status=HTTPStatus.BAD_GATEWAY)
+                    image = resolve(*(unquote(part) for part in match.groups()))
+                except (OSError, *ZIP_ERRORS):
+                    self._send_text("image is unavailable", status=HTTPStatus.BAD_GATEWAY)
                     return
-                if preview_path is None:
+                if image is None:
                     self._send_text("not found", status=HTTPStatus.NOT_FOUND)
                     return
-                self._send_file(preview_path, cache_control="private, max-age=3600")
-                return
-
-            thumbnail_match = PREVIEW_THUMB_RE.fullmatch(path)
-            if thumbnail_match:
-                gallery_id, page = thumbnail_match.groups()
-                try:
-                    thumbnail_path = library.preview_thumbnail_path(gallery_id, page)
-                except Exception as exc:  # noqa: BLE001 - report upstream thumbnail failures.
-                    self._send_text(f"preview thumbnail fetch failed: {exc}", status=HTTPStatus.BAD_GATEWAY)
-                    return
-                if thumbnail_path is None:
-                    self._send_text("not found", status=HTTPStatus.NOT_FOUND)
-                    return
-                self._send_file(thumbnail_path, cache_control="private, max-age=86400")
+                self._send_file(image, cache_control=f"private, max-age={max_age}")
                 return
 
             if path.startswith(("/api/", "/_nh-local/", "/media/", "/catalog-thumbnail/", "/preview-media/", "/preview-thumbnail/")):
@@ -1802,15 +1444,57 @@ def make_library_handler(
         def _send_text(self, payload: str, status: HTTPStatus = HTTPStatus.OK) -> None:
             self._send_bytes(payload.encode("utf-8"), "text/plain; charset=utf-8", status=status)
 
-        def _send_file(self, path: Path, *, cache_control: str | None = None) -> None:
+        def _send_file(self, path: Path | ArchiveImage | CachedImage, *, cache_control: str) -> None:
             content_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+            sent = False
             try:
-                data = path.read_bytes()
-            except FileNotFoundError:
-                self._send_text("not found", status=HTTPStatus.NOT_FOUND)
-                return
-            headers = {"Cache-Control": cache_control} if cache_control else None
-            self._send_bytes(data, content_type, extra_headers=headers)
+                with ExitStack() as stack:
+                    if isinstance(path, Path):
+                        source = stack.enter_context(path.open("rb"))
+                        info = os.fstat(source.fileno())
+                        size, modified, stamp = info.st_size, info.st_mtime, revision(info)
+                    else:
+                        source, size, modified, stamp = stack.enter_context(path.open())
+                    tag = '"' + hashlib.sha256(repr(stamp).encode()).hexdigest() + '"'
+                    unchanged = self._unchanged(tag, modified)
+                    remaining = size
+                    chunk = b"" if unchanged else source.read(min(65536, remaining))
+                    self.send_response(HTTPStatus.NOT_MODIFIED if unchanged else HTTPStatus.OK)
+                    self.send_header("ETag", tag)
+                    self.send_header("Cache-Control", cache_control)
+                    if modified is not None:
+                        self.send_header("Last-Modified", formatdate(modified, usegmt=True))
+                    if not unchanged:
+                        self.send_header("Content-Type", content_type)
+                        self.send_header("Content-Length", str(size))
+                    sent = True
+                    self.end_headers()
+                    while chunk:
+                        self.wfile.write(chunk)
+                        remaining -= len(chunk)
+                        chunk = source.read(min(65536, remaining))
+                    if not unchanged and remaining:
+                        self.close_connection = True
+            except (BrokenPipeError, ConnectionResetError, TimeoutError):
+                self.close_connection = True
+            except (OSError, *ZIP_ERRORS) as exc:
+                if sent:
+                    self.close_connection = True
+                else:
+                    status = HTTPStatus.NOT_FOUND if isinstance(exc, FileNotFoundError) else HTTPStatus.BAD_GATEWAY
+                    self._send_text("image or asset is unavailable", status=status)
+
+        def _unchanged(self, tag: str, modified: float | None) -> bool:
+            match = self.headers.get("If-None-Match")
+            if match is not None:
+                return any(value.strip().removeprefix("W/") in (tag, "*") for value in match.split(","))
+            since = self.headers.get("If-Modified-Since")
+            if since and modified is not None:
+                try:
+                    return int(modified) <= parsedate_to_datetime(since).timestamp()
+                except (ValueError, OverflowError, OSError):
+                    pass
+            return False
 
         def _send_proxy(self, response: ProxyResponse) -> None:
             extra_headers = {"X-NH-Cache": "stale"} if response.stale else None
@@ -1977,6 +1661,10 @@ def build_arg_parser(env: dict[str, str] | None = None) -> argparse.ArgumentPars
     parser.add_argument("--preview-cache-max-age", type=int, help="remove temporary preview files unused for this many seconds")
     parser.add_argument("--preview-cache-max-bytes", type=int, help="maximum temporary preview cache size")
     parser.add_argument("--cache-sweep-interval", type=int, help="background cache cleanup interval in seconds")
+    parser.add_argument("--cache-eviction-target-percent", type=int)
+    parser.add_argument("--cache-access-flush-interval", type=int)
+    parser.add_argument("--cache-eviction-batch-entries", type=int)
+    parser.add_argument("--cache-min-free-bytes", type=int)
     parser.add_argument(
         "--reindex-library",
         action="store_true",
@@ -2043,6 +1731,10 @@ def main() -> None:
         "NH_PREVIEW_CACHE_MAX_AGE_SECONDS": args.preview_cache_max_age,
         "NH_PREVIEW_CACHE_MAX_BYTES": args.preview_cache_max_bytes,
         "NH_CACHE_SWEEP_INTERVAL_SECONDS": args.cache_sweep_interval,
+        "NH_CACHE_EVICTION_TARGET_PERCENT": args.cache_eviction_target_percent,
+        "NH_CACHE_ACCESS_FLUSH_INTERVAL_SECONDS": args.cache_access_flush_interval,
+        "NH_CACHE_EVICTION_BATCH_ENTRIES": args.cache_eviction_batch_entries,
+        "NH_CACHE_MIN_FREE_BYTES": args.cache_min_free_bytes,
     }
     for name, value in cache_args.items():
         if value is not None:

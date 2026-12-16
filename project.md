@@ -23,7 +23,7 @@ NH Library 是使用 CBZ 儲存的本機書庫、上游匿名圖庫瀏覽及下�
 - 已下載清單每頁 50 本，預設以下載時間遞減排序。搜尋支援相符程度、ID、下載時間，並保留目前查詢及排序於 URL。SQLite 分類目錄支援名稱與冊數排序、名稱或 slug 篩選、每頁 100 筆。
 - 本機搜尋涵蓋標題與分類，正規化大小寫、全形字、空格及連字號。每個概念都須命中，明確別名互為替代，雙引號保留片語。拉丁字詞的拼字容錯僅在無字面命中時啟用。別名可放在 `<storage>/.nh-local/search-aliases.yaml`，或以 `NH_SEARCH_ALIASES_FILE` 指定。
 - 按 S 或選取面板按鈕切換多選模式。啟用後點封面或拖曳框選可切換選取，網格兩側留白也可開始框選，點標題以新分頁開啟。已下載、執行中、等待中的項目會從下載批次排除，刪除使用一次確認。批次執行後維持多選模式，更新個別卡片並回報成功、略過與失敗，保留失敗的 Gallery ID。本機清單會在刪除後自動補齊。按 S 或 Escape 退出多選模式。
-- 詳情共用本機與上游分類連結切換、頁面縮圖、閱讀和下載操作。閱讀器沿用 CBZ 抽取與暫存預覽，支援左右方向鍵、圖片左右半邊、頁碼跳轉與下一頁預載。Fit page 顯示整張圖，Original size 可水平和垂直捲動。偏好依部署前綴保存在 localStorage，並同步其他分頁。
+- 詳情共用本機與上游分類連結切換、頁面縮圖、閱讀和下載操作。閱讀器按需讀取 CBZ 成員，也可使用暫存預覽，支援左右方向鍵、圖片左右半邊、頁碼跳轉與下一頁預載。Fit page 顯示整張圖，Original size 可水平和垂直捲動。偏好依部署前綴保存在 localStorage，並同步其他分頁。
 - Queue 頁顯示進行中、等候與近期工作，並可展開工作日誌。Firefox 外掛與舊 API 使用相同的佇列。
 
 ## 3. HTTP 介面
@@ -62,7 +62,8 @@ metadata 優先從 CBZ 的 `cover_page.html` 解析：支援舊 `window._gallery
     html/{id}/              詳情 HTML
     metadata/{id}.json      從詳情解析的 metadata
     proxy/                  URL SHA-256 命名的 HTML 與 API 快取
-    extract/{id}/           CBZ 圖片、.complete、.images.json
+    cache.sqlite3           可重建的快取索引
+    extract/{id}/           舊版留下的抽取快取
     preview/{id}/           暫存 metadata／圖片／縮圖
     restore-report.json     還原進度與失敗報告
 ```
@@ -80,7 +81,7 @@ metadata 優先從 CBZ 的 `cover_page.html` 解析：支援舊 `window._gallery
 
 HTML 在上游取得失敗時可使用 stale 快取並顯示提示；API 在網路失敗或上游 5xx 時使用既有快取。random 不使用一般 HTML 快取。快取以暫存檔加原子 rename 寫入；清理依最後使用時間，保護目前抽取中的書籍，永不因快取容量移除 CBZ。
 
-解壓只取允許副檔名，檢查路徑不逃出目錄，限制展開總量為 `max(CBZ size × 20, 1 GiB)`；先寫暫存目錄與完成標記再換入。CDN 請求輪替設定的媒體伺服器，驗證最終 host、image content type，單原圖上限 100 MiB、縮圖 20 MiB。
+書庫圖片以有界的 CBZ manifest 定位，驗證成員及展開上限，僅串流所需圖片。新 CBZ 的圖片使用 ZIP_STORED。快取以增量索引計數，由單一背景 worker 各自淘汰至低水位。CDN 請求輪替設定的媒體伺服器，驗證最終 host、image content type，單原圖上限 100 MiB、縮圖 20 MiB。
 
 ## 6. 設定、部署與維護
 

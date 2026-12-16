@@ -83,7 +83,7 @@ http://127.0.0.1:8766/
 
 The Svelte catalog uses the same routes for the upstream catalog, downloaded
 galleries, taxonomy directories, gallery details and the reader. Downloaded
-galleries use the local CBZ. Other galleries use the temporary preview cache.
+galleries use the local CBZ. Other galleries use the temporary preview cache. Local pages are read directly from the CBZ.
 The reader preloads the next image and remembers **Fit page** or
 **Original size** per deployment path. Arrow keys and the left and right halves
 of the image turn pages.
@@ -109,6 +109,9 @@ Existing URLs, including `/downloads/g/{id}/[page/]`, remain usable. The
 Firefox extension and API clients still use port 8765. The new frontend uses
 same-origin APIs under `/_nh-local/api/`. Existing CBZ files, the SQLite
 database, YAML settings, and search aliases are used in place.
+
+For repeatable synthetic benchmarks on each deployment host, see
+[the profiling guide](profiling/README.md).
 
 ## Frontend development and testing
 

@@ -1,0 +1,17 @@
+# vNext 進度
+
+| 版本 | 實作與驗證 | Benchmark |
+| --- | --- | --- |
+| vNext.1 | 快取索引及低水位背景淘汰、CBZ 隨機存取、ZIP_STORED、條件式圖片傳輸。Python 88 通過，Vitest 10 通過，Svelte type check 與 production build 通過。Playwright 9 首輪通過，1 個逾時案例單獨重跑通過。Docker build 及雙埠、前綴、304、重啟 smoke 通過。 | [操作說明](../profiling/README.md)，等待兩台主機的報表。 |
+| vNext.2 | 待執行。 | 待執行。 |
+| vNext.3 | 待執行。 | 待執行。 |
+| vNext.4 | 待兩台主機 profiling 後評估。 | 待執行。 |
+
+```bash
+python3 -m unittest discover -s tests -q
+cd frontend
+pnpm check
+pnpm test
+pnpm build
+pnpm e2e tests/gallery.spec.ts
+```

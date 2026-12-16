@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import re
 from typing import TYPE_CHECKING
-from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
+from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
 try:
     from server.library_db import GALLERY_TYPES
@@ -287,7 +287,7 @@ class CatalogAPI:
 
     def detail(self, gallery_id: str) -> dict:
         status = self.manager.gallery_status(gallery_id)
-        images = self.library._gallery_images(gallery_id) if status["downloaded"] else []
+        images = self.library.archives.manifest(gallery_id).images if status["downloaded"] else []
         if status["downloaded"]:
             record = self.db.gallery(gallery_id)
             if record is None:
@@ -303,7 +303,7 @@ class CatalogAPI:
                                     if isinstance(page, dict)}
             pages = [{
                 "number": image.stem,
-                "image": f"/media/{gallery_id}/{quote(image.name, safe='')}",
+                "image": image.url,
                 "thumbnail": f"/preview-thumbnail/{gallery_id}/{image.stem}" if image.stem in available_thumbnails else "",
             } for image in images]
             return {"id": gallery_id, "title": title, "secondaryTitle": subtitle, "tags": tags,
@@ -378,14 +378,18 @@ class CatalogAPI:
     def reader(self, gallery_id: str, page: str) -> dict:
         local = self.manager.archive_path(gallery_id).exists()
         if local:
-            images = self.library._gallery_images(gallery_id)
-            pages = [image.stem for image in images]
-            sources = [f"/media/{gallery_id}/{quote(image.name, safe='')}" for image in images]
+            manifest = self.library.archives.manifest(gallery_id)
+            index = manifest.by_page.get(page, -1)
+            pages = manifest.pages
+            image = manifest.images[index].url if index >= 0 else ""
+            next_image = manifest.images[index + 1].url if 0 <= index < len(pages) - 1 else ""
         else:
             metadata = self.library._preview_metadata(gallery_id)
-            pages = [str(index) for index in range(1, len(metadata["pages"]) + 1)]
-            sources = [f"/preview-media/{gallery_id}/{number}" for number in pages]
-        index = pages.index(page) if page in pages else -1
-        return {"id": gallery_id, "page": page, "pages": pages, "preview": not local,
-                "image": sources[index] if index >= 0 else "",
-                "nextImage": sources[index + 1] if 0 <= index < len(pages) - 1 else ""}
+            count = len(metadata["pages"])
+            pages = [str(index) for index in range(1, count + 1)]
+            index = int(page)
+            valid = 1 <= index <= count and str(index) == page
+            image = f"/preview-media/{gallery_id}/{index}" if valid else ""
+            next_image = f"/preview-media/{gallery_id}/{index + 1}" if valid and index < count else ""
+        return {"id": gallery_id, "page": page, "pages": list(pages), "preview": not local,
+                "image": image, "nextImage": next_image}

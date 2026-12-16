@@ -126,3 +126,25 @@ Nginx 使用路徑前綴時，`proxy_pass` 應保留該前綴並與 `server.base
 或在 `frontend/` 執行 `pnpm install --frozen-lockfile && pnpm build`。開發期間使用
 `pnpm dev` 提供 HMR 與 API Proxy。後端有 `/nh` 前綴時，以
 `NH_DEV_BASE_PATH=/nh pnpm dev` 啟動並開啟 `http://localhost:5173/nh/`。
+
+## Cache index and CBZ updates
+
+The server opens existing stored and deflated CBZ files directly. Upgrading does
+not convert the library. It creates a disposable `.nh-local/cache.sqlite3` and
+adopts the existing cache in the background. Stop the server before removing
+the disposable index and its WAL/SHM files. The next startup rebuilds it from
+the cache directories. Keep `library.sqlite3`, the CBZ directory, and any
+download folders.
+
+HTML/API cache freshness still uses content modification time. Cache pool
+watermarks use bytes and least recent access. `cache.eviction_target_percent`
+sets Low relative to each existing capacity. `cache.min_free_bytes` defaults
+to 64 MiB. An oversized entry or insufficient free space bypasses persistence
+for the fetched response. Filesystem activity outside the service can change
+available space between the check and the write.
+
+To roll back vNext.1, stop the new container and start the previous image
+with the same mounts. Older releases read ZIP_STORED CBZs and resume their
+legacy extraction behavior. Remove new cache configuration keys from a copy
+of the mounted YAML before giving it to the old image. Use [profiling](../profiling/README.md)
+to collect comparable results with synthetic data.

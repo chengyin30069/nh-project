@@ -108,7 +108,7 @@ class DownloadManagerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             storage = root / "nh"
-            stub = self.make_stub(root, 'echo "page" > "$NH_FOLDER_PATH/$1/1.txt"')
+            stub = self.make_stub(root, 'echo "page" > "$NH_FOLDER_PATH/$1/1.jpg"')
             manager = DownloadManager(
                 project_root=root,
                 storage_dir=storage,
@@ -122,6 +122,9 @@ class DownloadManagerTests(unittest.TestCase):
 
             self.assertEqual(job.status, "succeeded")
             self.assertTrue((storage / "123456.cbz").exists())
+            with zipfile.ZipFile(storage / "123456.cbz") as archive:
+                self.assertEqual(archive.getinfo("1.jpg").compress_type, zipfile.ZIP_STORED)
+                self.assertIsNone(archive.testzip())
             self.assertFalse((storage / "123456").exists())
 
     def test_downloader_failure_keeps_job_failed(self):
@@ -172,7 +175,7 @@ class DownloadManagerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             storage = root / "nh"
-            stub = self.make_stub(root, 'sleep 0.5; echo "page" > "$NH_FOLDER_PATH/$1/1.txt"')
+            stub = self.make_stub(root, 'sleep 0.5; echo "page" > "$NH_FOLDER_PATH/$1/1.jpg"')
             manager = DownloadManager(
                 project_root=root,
                 storage_dir=storage,
@@ -197,7 +200,7 @@ class DownloadManagerTests(unittest.TestCase):
                 root,
                 'echo "start:$1" >> "$NH_EVENTS_LOG"; '
                 'sleep 0.25; '
-                'echo "page" > "$NH_FOLDER_PATH/$1/1.txt"; '
+                'echo "page" > "$NH_FOLDER_PATH/$1/1.jpg"; '
                 'echo "end:$1" >> "$NH_EVENTS_LOG"',
             )
             manager = DownloadManager(
@@ -221,7 +224,7 @@ class DownloadManagerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             storage = root / "nh"
-            stub = self.make_stub(root, 'sleep 0.25; echo "page" > "$NH_FOLDER_PATH/$1/1.txt"')
+            stub = self.make_stub(root, 'sleep 0.25; echo "page" > "$NH_FOLDER_PATH/$1/1.jpg"')
             manager = DownloadManager(
                 project_root=root,
                 storage_dir=storage,
@@ -258,7 +261,7 @@ class ApiTests(unittest.TestCase):
             "#!/bin/bash\n"
             "set -e\n"
             "mkdir -p \"$NH_FOLDER_PATH/$1\"\n"
-            "echo page > \"$NH_FOLDER_PATH/$1/1.txt\"\n",
+            "echo page > \"$NH_FOLDER_PATH/$1/1.jpg\"\n",
             encoding="utf-8",
         )
         self.stub.chmod(0o755)
@@ -601,22 +604,24 @@ class LocalLibraryTests(unittest.TestCase):
     def test_html_cache_enforces_size_limit(self):
         with tempfile.TemporaryDirectory() as tmp:
             manager = DownloadManager(storage_dir=Path(tmp), autostart=False)
-            library = StubLibrary(manager, {}, self.small_settings(html_max_bytes=20))
-            first = manager.local_cache_root() / "proxy" / "first.html"
-            second = manager.local_cache_root() / "proxy" / "second.html"
-
-            library.cache.write_html(first, "a" * 15)
-            time.sleep(0.01)
-            library.cache.write_html(second, "b" * 15)
-
-            files = list((manager.local_cache_root() / "proxy").glob("*.html"))
-            self.assertLessEqual(sum(path.stat().st_size for path in files), 20)
+            library = StubLibrary(manager, {}, self.small_settings(html_max_bytes=25))
+            first, second, third = [manager.local_cache_root() / "proxy" / f"{name}.html"
+                                    for name in ("first", "second", "third")]
+            library.cache.write_html(first, "a" * 10)
+            library.cache.write_html(second, "b" * 10)
+            library.cache.read_html(first)
+            library.cache.write_html(third, "c" * 10)
             self.assertTrue(second.exists())
+            library.cache.cleanup()
+
+            self.assertFalse(first.exists())
+            self.assertFalse(second.exists())
+            self.assertTrue(third.exists())
 
     def test_extract_cache_evicts_oldest_complete_gallery(self):
         with tempfile.TemporaryDirectory() as tmp:
             manager = DownloadManager(storage_dir=Path(tmp), autostart=False)
-            library = StubLibrary(manager, {}, self.small_settings(extract_max_bytes=12))
+            library = StubLibrary(manager, {}, self.small_settings(extract_max_bytes=23, eviction_target_percent=60))
             old_dir = manager.local_extract_dir("111111")
             new_dir = manager.local_extract_dir("222222")
             for directory in (old_dir, new_dir):
@@ -637,7 +642,7 @@ class LocalLibraryTests(unittest.TestCase):
             library = StubLibrary(
                 manager,
                 {},
-                self.small_settings(preview_max_age_seconds=2, preview_max_bytes=10),
+                self.small_settings(preview_max_age_seconds=2, preview_max_bytes=15),
             )
             expired = manager.local_preview_dir("111111") / "1.jpg"
             current = manager.local_preview_dir("222222") / "1.jpg"
@@ -689,7 +694,7 @@ class LocalLibraryTests(unittest.TestCase):
             self.assertEqual(library.fetches, [])
             self.assertIsNotNone(media_path)
             self.assertEqual(media_path.read_bytes(), b"image")
-            self.assertTrue((manager.local_extract_dir("123456") / ".images.json").exists())
+            self.assertFalse(manager.local_extract_dir("123456").exists())
 
     def test_local_reader_returns_to_gallery_after_last_page(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -805,7 +810,7 @@ class LocalLibraryTests(unittest.TestCase):
             self.assertEqual(count("invalid"), 5)
             self.assertEqual(count("100"), 7)
 
-    def test_nested_cbz_is_extracted_without_removing_archive(self):
+    def test_nested_cbz_is_read_without_extracting_archive(self):
         with tempfile.TemporaryDirectory() as tmp:
             storage = Path(tmp)
             archive = storage / "123456.cbz"
@@ -820,9 +825,9 @@ class LocalLibraryTests(unittest.TestCase):
 
             self.assertEqual(image.read_bytes(), b"one")
             self.assertTrue(archive.exists())
-            self.assertFalse((storage / ".nh-local" / "extract" / "escape.jpg").exists())
+            self.assertFalse((storage / ".nh-local" / "extract").exists())
 
-    def test_library_media_route_serves_extracted_cbz_file(self):
+    def test_library_media_route_streams_cbz_member(self):
         with tempfile.TemporaryDirectory() as tmp:
             storage = Path(tmp)
             manager = DownloadManager(storage_dir=storage, autostart=False)
