@@ -5,4 +5,13 @@ __pycache__/
 .pytest_cache/
 deploy/
 docs/
+.env
+frontend/node_modules/
+frontend/dist/
+frontend/playwright-report/
+frontend/test-results/
+.impeccable/*
+!.impeccable/design.json
+.playwright-mcp/
+
 logo.png

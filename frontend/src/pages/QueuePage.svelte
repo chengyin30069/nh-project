@@ -1,0 +1,75 @@
+<script lang="ts">
+  import { ArrowUpRight, Download } from 'lucide-svelte';
+  import { galleryUrl, withBase } from '../app/paths';
+  import { downloads, refreshQueue } from '../features/downloads.svelte';
+  import Badge from '../components/ui/Badge.svelte';
+  import Button from '../components/ui/Button.svelte';
+  import EmptyState from '../components/ui/EmptyState.svelte';
+  import ErrorState from '../components/ui/ErrorState.svelte';
+  import Spinner from '../components/ui/Spinner.svelte';
+  import type { Job } from '../api/types';
+
+  let queue = $derived(downloads.queue);
+  let jobs = $derived(queue ? [...queue.running, ...queue.queued, ...queue.recent] : []);
+  let visible = $state<'all' | 'active' | 'recent'>('all');
+  let filtered = $derived(jobs.filter(job => visible === 'all' ||
+    (visible === 'active') === (job.status === 'queued' || job.status === 'running')));
+
+  function time(job: Job) {
+    return new Date((job.finished_at ?? job.started_at ?? job.created_at) * 1000).toLocaleString();
+  }
+</script>
+
+<svelte:head><title>Download queue · NH Library</title></svelte:head>
+
+<h1>Download queue</h1>
+{#if queue}
+  <div class="queue-controls">
+    <div class="filters" aria-label="Filter download jobs">
+      <Button aria-pressed={visible === 'all'} onclick={() => visible = 'all'}>All ({jobs.length})</Button>
+      <Button aria-pressed={visible === 'active'} onclick={() => visible = 'active'}>Active ({queue.counts.running + queue.counts.queued})</Button>
+      <Button aria-pressed={visible === 'recent'} onclick={() => visible = 'recent'}>Recent ({queue.counts.recent})</Button>
+    </div>
+    <span class="muted">{queue.counts.running} running · {queue.counts.queued} queued</span>
+  </div>
+{/if}
+{#if downloads.queueError}<ErrorState message={downloads.queueError} retry={() => void refreshQueue()} />{/if}
+
+{#if filtered.length}
+  <div class="entries">
+    {#each filtered as job (job.job_id)}
+      <article>
+        <div class="job">
+          <Download size={17} />
+          <a href={withBase(galleryUrl(job.id))}>Gallery #{job.id}<ArrowUpRight size={14} /></a>
+          <Badge tone={job.status === 'failed' ? 'danger' : job.status === 'succeeded' ? 'success' : 'warning'}>{job.status}</Badge>
+          <time datetime={new Date(job.created_at * 1000).toISOString()}>{time(job)}</time>
+        </div>
+        {#if job.error}<p class="muted">{job.error}</p>{/if}
+        {#if job.logs.length}
+          <details><summary>Job log</summary><pre>{job.logs.join('\n')}</pre></details>
+        {/if}
+      </article>
+    {/each}
+  </div>
+{:else if queue}
+  <EmptyState title={visible === 'all' ? 'No download jobs' : `No ${visible} jobs`} detail="Downloads and their results appear here." />
+{:else if !downloads.queueError}
+  <div class="loading" role="status"><Spinner /> Loading queue</div>
+{/if}
+
+<style>
+  h1 { margin-bottom: var(--space-5); }
+  .queue-controls, .filters { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
+  .queue-controls { justify-content: space-between; margin-bottom: var(--space-4); }
+  .filters :global([aria-pressed="true"]) { color: var(--brand); background: var(--brand-surface); border-color: var(--brand); }
+  .entries { border-top: 1px solid var(--line); }
+  article { padding: var(--space-3) 0; border-bottom: 1px solid var(--line); }
+  .job { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3); }
+  .job > :global(svg) { color: var(--quiet); }
+  .job a { display: inline-flex; align-items: center; gap: 4px; color: var(--brand); font-weight: 650; }
+  time { margin-left: auto; color: var(--muted); font-size: var(--text-sm); }
+  summary { color: var(--muted); font-size: var(--text-sm); padding: 5px 0; }
+  pre { padding: var(--space-3); max-height: 260px; overflow: auto; color: var(--muted); background: var(--rail); border-radius: var(--radius); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .loading { color: var(--muted); }
+</style>

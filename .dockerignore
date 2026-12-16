@@ -9,3 +9,11 @@ cookie.sh
 deploy
 docs
 nh
+
+.env
+.impeccable
+.playwright-mcp
+frontend/node_modules
+frontend/dist
+frontend/playwright-report
+frontend/test-results

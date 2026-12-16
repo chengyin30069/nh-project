@@ -35,6 +35,25 @@ ARCHIVE_TITLE_RE = re.compile(
 )
 
 
+TAXONOMY_NAMES = """
+WITH RECURSIVE parts(type,id,name,rest) AS (
+    SELECT type,id,'',replace(name,'｜','|') || '|'
+    FROM taxonomies WHERE type IN ('artist','group') AND instr(replace(name,'｜','|'),'|')>0
+    UNION ALL
+    SELECT type,id,trim(substr(rest,1,instr(rest,'|')-1)),substr(rest,instr(rest,'|')+1)
+    FROM parts WHERE rest<>''
+), taxonomy_names(type,id,name,slug,alias) AS (
+    SELECT type,id,name,slug,0 FROM taxonomies
+    UNION ALL
+    SELECT type,id,name,nh_alias_slug(name),1 FROM parts WHERE nh_alias_slug(name)<>''
+)
+"""
+
+
+def alias_slug(name: str) -> str:
+    return re.sub(r"[^\w]+", "-", normalize(name)).strip("-")
+
+
 class ClosingConnection(sqlite3.Connection):
     """sqlite3 context manager that also releases its file descriptor."""
 
@@ -105,6 +124,7 @@ class LibraryDatabase:
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys=ON")
         connection.execute("PRAGMA busy_timeout=30000")
+        connection.create_function("nh_alias_slug", 1, alias_slug, deterministic=True)
         return connection
 
     def _initialize(self) -> None:
@@ -475,10 +495,11 @@ class LibraryDatabase:
             record["tags"] = [
                 dict(item)
                 for item in db.execute(
-                    """SELECT COALESCE(gt.source_taxonomy_id,t.id) AS id,t.type,t.name,t.slug,t.upstream_url,
+                    TAXONOMY_NAMES + """SELECT COALESCE(gt.source_taxonomy_id,t.id) AS id,t.type,t.name,t.slug,t.upstream_url,
                     t.upstream_count,
-                    (SELECT count(*) FROM gallery_taxonomies totals
-                     WHERE totals.taxonomy_id=t.id AND totals.taxonomy_type=t.type) AS local_count
+                    (SELECT count(DISTINCT totals.gallery_id) FROM taxonomy_names names
+                     JOIN gallery_taxonomies totals ON totals.taxonomy_id=names.id AND totals.taxonomy_type=names.type
+                     WHERE names.type=t.type AND names.slug=t.slug) AS local_count
                     FROM gallery_taxonomies gt JOIN taxonomies t
                     ON t.id=gt.taxonomy_id AND t.type=gt.taxonomy_type
                     WHERE gt.gallery_id=? ORDER BY gt.position""",
@@ -650,32 +671,36 @@ class LibraryDatabase:
     ) -> tuple[str | None, list[dict[str, object]], int]:
         if taxonomy_type not in GALLERY_TYPES:
             return None, [], 0
+        slugs = (slug, alias_slug(slug) if taxonomy_type in {"artist", "group"} else slug)
+        params = (taxonomy_type, *slugs)
         with self._connect() as db:
-            taxonomy = db.execute("SELECT id,name FROM taxonomies WHERE type=? AND slug=?", (taxonomy_type, slug)).fetchone()
+            taxonomy = db.execute(TAXONOMY_NAMES + """
+                SELECT name FROM taxonomy_names WHERE type=? AND slug IN (?,?)
+                ORDER BY alias, name LIMIT 1""", params).fetchone()
         if taxonomy is None:
             return None, [], 0
-        sql = """SELECT g.* FROM gallery_taxonomies gt JOIN galleries g ON g.id=gt.gallery_id
-        WHERE gt.taxonomy_type=? AND gt.taxonomy_id=?""" + f" ORDER BY {self.sort_order(sort)}"
-        records, total = self._paged(sql, (taxonomy_type, taxonomy["id"]), page, per_page)
+        sql = TAXONOMY_NAMES + """SELECT g.* FROM galleries g WHERE g.id IN (
+            SELECT gt.gallery_id FROM taxonomy_names t JOIN gallery_taxonomies gt
+            ON gt.taxonomy_type=t.type AND gt.taxonomy_id=t.id WHERE t.type=? AND t.slug IN (?,?)
+        )""" + f" ORDER BY {self.sort_order(sort)}"
+        records, total = self._paged(sql, params, page, per_page)
         return str(taxonomy["name"]), records, total
 
     def taxonomy_counts(self, values: list[tuple[str, str]]) -> dict[str, int]:
         unique = list(dict.fromkeys(values))
         if not unique:
             return {}
-        counts: dict[str, int] = {}
+        placeholders = ",".join("(?,?)" for _ in unique)
         with self._connect() as db:
-            for taxonomy_type, slug in unique:
-                if taxonomy_type not in GALLERY_TYPES:
-                    continue
-                row = db.execute(
-                    """SELECT count(*) FROM gallery_taxonomies gt JOIN taxonomies t
-                    ON t.id=gt.taxonomy_id AND t.type=gt.taxonomy_type
-                    WHERE t.type=? AND t.slug=?""",
-                    (taxonomy_type, slug),
-                ).fetchone()
-                counts[f"{taxonomy_type}/{slug}"] = int(row[0])
-        return counts
+            rows = db.execute(
+                TAXONOMY_NAMES + f""", requested(type,slug) AS (VALUES {placeholders})
+                    SELECT r.type,r.slug,count(DISTINCT gt.gallery_id)
+                    FROM requested r LEFT JOIN taxonomy_names t ON t.type=r.type AND t.slug=r.slug
+                    LEFT JOIN gallery_taxonomies gt ON gt.taxonomy_type=t.type AND gt.taxonomy_id=t.id
+                    GROUP BY r.type,r.slug""",
+                [value for pair in unique for value in pair],
+            )
+            return {f"{kind}/{slug}": count for kind, slug, count in rows if kind in GALLERY_TYPES}
 
     def languages(self, gallery_ids: list[str]) -> dict[str, list[str]]:
         """Fetch only language metadata for a complete catalog page in one query."""
@@ -703,16 +728,17 @@ class LibraryDatabase:
         term = normalize(query)
         with self._connect() as db:
             db.create_function("nh_normalize", 1, normalize, deterministic=True)
-            sql = """SELECT t.name,t.slug,count(DISTINCT gt.gallery_id) AS count
-                FROM taxonomies t JOIN gallery_taxonomies gt
+            sql = TAXONOMY_NAMES + """SELECT coalesce(min(CASE WHEN t.alias=0 THEN t.name END),min(t.name)) AS name,
+                t.slug,count(DISTINCT gt.gallery_id) AS count
+                FROM taxonomy_names t JOIN gallery_taxonomies gt
                 ON t.id=gt.taxonomy_id AND t.type=gt.taxonomy_type
                 JOIN galleries g ON g.id=gt.gallery_id WHERE t.type=?
                 AND (instr(nh_normalize(t.name),?)>0 OR instr(nh_normalize(t.slug),?)>0)
-                GROUP BY t.id,t.type"""
+                GROUP BY t.slug"""
             params = (taxonomy_type, term, term)
             total = int(db.execute(f"SELECT count(*) FROM ({sql})", params).fetchone()[0])
             page = min(max(1, page), max(1, (total + per_page - 1) // per_page))
-            order = "nh_normalize(t.name),t.slug" if sort == "name" else "count DESC,nh_normalize(t.name),t.slug"
+            order = "nh_normalize(name),slug" if sort == "name" else "count DESC,nh_normalize(name),slug"
             rows = db.execute(f"{sql} ORDER BY {order} LIMIT ? OFFSET ?", (*params, per_page, (page - 1) * per_page))
             return [dict(row) for row in rows], total
 

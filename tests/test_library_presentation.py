@@ -1,3 +1,4 @@
+import json
 import tempfile
 import threading
 import unittest
@@ -5,8 +6,9 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from urllib.request import urlopen
 
+from server.catalog_api import CatalogAPI, DIRECTORIES
 from server.library_db import GALLERY_TYPES, LibraryDatabase
-from server.nh_server import DownloadManager, LocalLibrary, TAXONOMY_DIRECTORIES, make_library_handler, parse_networks
+from server.nh_server import DownloadManager, LocalLibrary, make_library_handler, parse_networks
 from test_library_db import write_gallery
 
 
@@ -43,6 +45,32 @@ class LibraryPresentationTests(unittest.TestCase):
             db.delete_gallery("2")
             self.assertEqual(db.taxonomy_directory("artist"), ([], 0))
 
+    def test_piped_artist_and_group_names_are_local_aliases(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            storage = Path(tmp)
+            db = LibraryDatabase(storage)
+            first = [tag("artist", "Alice | Ｂob", 1), tag("artist", "Alice", 2),
+                     tag("group", "Studio One｜星組", 1), tag("tag", "Left|Right", 1)]
+            db.index_archive(write_gallery(storage, 1, metadata(1, first)))
+            db.index_archive(write_gallery(storage, 2, metadata(2, [tag("artist", "Bob", 3), tag("group", "星組", 2)])))
+            # Existing canonical slugs and archive metadata are still usable after reopening.
+            db = LibraryDatabase(storage)
+            for kind, slug, expected in (
+                ("artist", "alice", ["1"]), ("artist", "bob", ["2", "1"]),
+                ("group", "studio-one", ["1"]), ("group", "星組", ["2", "1"]),
+            ):
+                _, records, total = db.taxonomy(kind, slug)
+                self.assertEqual([item["id"] for item in records], expected)
+                self.assertEqual(total, len(expected))
+                self.assertEqual(db.taxonomy_counts([(kind, slug)])[f"{kind}/{slug}"], len(expected))
+            self.assertEqual(db.taxonomy("tag", "left")[2], 0)
+            rows, _ = db.taxonomy_directory("artist")
+            self.assertEqual({row["slug"]: row["count"] for row in rows}["bob"], 2)
+            rows, _ = db.taxonomy_directory("group")
+            self.assertEqual({row["slug"]: row["count"] for row in rows}["星組"], 2)
+            alice = next(tag for tag in db.gallery("1")["tags"] if tag["slug"] == "alice")
+            self.assertEqual(alice["local_count"], 1)
+
     def test_language_prefixes_in_every_local_catalog_and_missing_metadata(self):
         with tempfile.TemporaryDirectory() as tmp:
             storage = Path(tmp)
@@ -50,13 +78,12 @@ class LibraryPresentationTests(unittest.TestCase):
             write_gallery(storage, 1, metadata(1, tags))
             write_gallery(storage, 2, metadata(2, []))
             library = LocalLibrary(DownloadManager(storage_dir=storage, autostart=False), cache_autostart=False)
-            pages = [library.downloaded_galleries_html(1), library.random_downloaded_html(),
-                     library.local_search_html("safe", 1), library.local_taxonomy_html("language", "chinese", 1)]
-            for source in pages:
-                self.assertEqual(source.count('class="nh-language-flags"'), 1)
-                self.assertIn("🇹🇼 🇬🇧 🇯🇵", source)
-                self.assertNotIn("🇨🇳", source)
-                self.assertIn("A &lt;safe&gt; title", source)
+            api = CatalogAPI(library)
+            for path in ("/downloads", "/downloads/random", "/downloads/search", "/downloads/language/chinese"):
+                page = api.catalog({"path": [path], "q": ["safe"]})
+                item = next(item for item in page["items"] if item["id"] == "1")
+                self.assertEqual(item["languages"], ["chinese", "english", "japanese", "translated", "unknown"])
+                self.assertEqual(item["title"], "A <safe> title")
             self.assertEqual(library.database.languages([]), {})
             self.assertNotIn("2", library.database.languages(["1", "2"]))
 
@@ -71,17 +98,16 @@ class LibraryPresentationTests(unittest.TestCase):
                 worker = threading.Thread(target=server.serve_forever)
                 worker.start()
                 try:
-                    for directory, kind in TAXONOMY_DIRECTORIES.items():
-                        with urlopen(f"http://127.0.0.1:{server.server_port}/nh/downloads/{directory}/?page=invalid&sort=invalid") as response:
-                            source = response.read().decode()
-                            self.assertEqual(response.headers["Cache-Control"], "no-cache")
-                        self.assertIn(f'href="/nh/downloads/{kind}/shared/"', source)
-                        self.assertIn('<option value="count" selected>', source)
-                        self.assertIn('Page 1 / 1', source)
-                    source = library.taxonomy_directory_html("tags", '\"><script>bad</script>', 999, "name")
-                    self.assertNotIn('<script>bad', source)
-                    self.assertIn('No downloaded classifications found.', source)
-                    self.assertIn('Page 1 / 1', source)
+                    for directory in DIRECTORIES:
+                        address = f"http://127.0.0.1:{server.server_port}/nh/_nh-local/api/catalog"
+                        with urlopen(f"{address}?path=/downloads/{directory}/&page=invalid&sort=invalid") as response:
+                            data = json.load(response)
+                            self.assertEqual(response.headers["Cache-Control"], "no-store")
+                        self.assertEqual(data["entries"], [{"name": "Shared", "slug": "shared", "count": 1}])
+                        self.assertEqual(data["page"], 1)
+                    data = CatalogAPI(library).catalog({"path": ["/downloads/tags"], "q": ["<script>bad</script>"]})
+                    self.assertEqual(data["entries"], [])
+                    self.assertEqual(data["pages"], 1)
                 finally:
                     server.shutdown()
                     worker.join()
