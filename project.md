@@ -24,7 +24,7 @@ NH Library 是使用 CBZ 儲存的本機書庫、上游匿名圖庫瀏覽及下�
 - 本機搜尋涵蓋標題與分類，正規化大小寫、全形字、空格及連字號。每個概念都須命中，明確別名互為替代，雙引號保留片語。拉丁字詞的拼字容錯僅在無字面命中時啟用。別名可放在 `<storage>/.nh-local/search-aliases.yaml`，或以 `NH_SEARCH_ALIASES_FILE` 指定。
 - 按 S 或選取面板按鈕切換多選模式。啟用後點封面或拖曳框選可切換選取，網格兩側留白也可開始框選，點標題以新分頁開啟。已下載、執行中、等待中的項目會從下載批次排除，刪除使用一次確認。批次執行後維持多選模式，更新個別卡片並回報成功、略過與失敗，保留失敗的 Gallery ID。本機清單會在刪除後自動補齊。按 S 或 Escape 退出多選模式。
 - 詳情共用本機與上游分類連結切換、頁面縮圖、閱讀和下載操作。閱讀器按需讀取 CBZ 成員，也可使用暫存預覽，支援左右方向鍵、圖片左右半邊、頁碼跳轉與下一頁預載。Fit page 顯示整張圖，Original size 可水平和垂直捲動。偏好依部署前綴保存在 localStorage，並同步其他分頁。
-- Queue 頁顯示進行中、等候與近期工作，並可展開工作日誌。Firefox 外掛與舊 API 使用相同的佇列。
+- Queue 共用持久化 SQLite 佇列與最近 30 項工作，支援停止與重試。Reading 與 Collections 保留進度、書籤及清單成員。Settings 提供快取及背景維護。
 
 ## 3. HTTP 介面
 
@@ -57,7 +57,8 @@ metadata 優先從 CBZ 的 `cover_page.html` 解析：支援舊 `window._gallery
   {id}.cbz                  永久書籍
   {id}/                     尚未打包的下載內容
   .nh-local/
-    library.sqlite3         可重建的書庫 metadata 索引
+    library.sqlite3         書庫 metadata、閱讀進度、收藏與維護資料
+    jobs.sqlite3            持久下載佇列
     search-aliases.yaml     使用者別名
     html/{id}/              詳情 HTML
     metadata/{id}.json      從詳情解析的 metadata
@@ -112,8 +113,6 @@ Firefox Manifest v2 content script 安裝在原站，background script 依序嘗
 
 ### 已知限制
 
-- 正式 queue 不持久化；CBZ 存在是 downloaded 的判準，沒有完整逐頁校驗的資料庫狀態。
-- Bash 子工作主要以程序存活追蹤；Python 依主程序 exit code 判斷，不能據此保證每張圖均完整下載。
 - 上游 HTML、API、CDN 及 Cloudflare 行為可能改變；cookie 有效性與原站可用性不是本機測試能保證的。
 - metadata 索引採最終一致：新檔案或外部移除可能需等背景掃描；pending 記錄缺少分類資訊。
 - 本機卡片與詳情有 CBZ 圖片備援。上游瀏覽與預覽依賴上游頁面、API、CDN 和既有快取。

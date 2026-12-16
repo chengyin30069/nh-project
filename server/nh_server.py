@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+import signal
+import sqlite3
 import hashlib
 import html
 import weakref
@@ -34,12 +36,16 @@ from urllib.request import Request, urlopen
 
 try:
     from server.archive import ArchiveImage, ArchiveReader, IMAGE_SUFFIXES, ZIP_ERRORS, cover_html, open_archive, revision
+    from server.job_store import JobStore
+    from server.library_state import LibraryState
     from server.cache import CacheSettings, CachedImage, LocalCache
     from server.library_db import GALLERY_TYPES, LibraryDatabase, LibraryIndexer, parse_gallery_metadata
     from server.catalog_api import CatalogAPI, DIRECTORIES, TAXONOMY
     from server.config import config_environment, find_config_path, load_yaml_config
 except ModuleNotFoundError:  # Direct execution: python3 server/nh_server.py
     from archive import ArchiveImage, ArchiveReader, IMAGE_SUFFIXES, ZIP_ERRORS, cover_html, open_archive, revision
+    from job_store import JobStore
+    from library_state import LibraryState
     from cache import CacheSettings, CachedImage, LocalCache
     from library_db import GALLERY_TYPES, LibraryDatabase, LibraryIndexer, parse_gallery_metadata
     from catalog_api import CatalogAPI, DIRECTORIES, TAXONOMY
@@ -58,7 +64,7 @@ DEFAULT_ALLOWED_NETWORKS = (
     "172.17.0.0/16",
     "100.64.0.0/10",
 )
-TERMINAL_STATUSES = {"succeeded", "failed"}
+TERMINAL_STATUSES = {"succeeded", "failed", "cancelled"}
 GALLERY_ID_RE = re.compile(r"^[0-9]+$")
 GALLERY_PAGE_RE = re.compile(r"^/g/([0-9]+)/?$")
 GALLERY_READER_RE = re.compile(r"^/g/([0-9]+)/([0-9]+)/?$")
@@ -192,6 +198,9 @@ class Job:
     return_code: int | None = None
     error: str | None = None
     logs: deque[str] = field(default_factory=lambda: deque(maxlen=80))
+    cancel: threading.Event = field(default_factory=threading.Event, repr=False)
+    last_saved: float = 0
+    published: bool = False
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -216,6 +225,7 @@ class DownloadManager:
         storage_dir: Path | None = None,
         env: dict[str, str] | None = None,
         downloader_command: list[str] | None = None,
+        persistent: bool = False,
         autostart: bool = True,
     ) -> None:
         self.project_root = project_root
@@ -225,7 +235,8 @@ class DownloadManager:
         self.env.setdefault("NH_FOLDER_PATH", str(Path.home() / "nh"))
         self.env.setdefault("NH_MAX_RETRY", "20")
         self.env.setdefault("NH_MEDIA_SERVER_LIST", "1 2 3 4 5 6 7 8 9")
-        self.env.setdefault("NH_PARALLEL", "100")
+        low_resource = self.env.get("NH_LOW_RESOURCE_MODE", "").lower() in {"1", "true"}
+        self.env.setdefault("NH_PARALLEL", "8" if low_resource else "100")
         self.storage_dir = storage_dir or expand_path(self.env["NH_FOLDER_PATH"])
         self.downloader_command = downloader_command
 
@@ -235,11 +246,35 @@ class DownloadManager:
         self.queued_job_ids: deque[str] = deque()
         self.recent_job_ids: deque[str] = deque(maxlen=30)
         self.lock = threading.RLock()
-        self.queue: queue.Queue[Job] = queue.Queue()
+        self.queue: queue.Queue[Job | None] = queue.Queue(maxsize=1024)
+        self.stopping = threading.Event()
+        self.running: Job | None = None
+        self.process: subprocess.Popen | None = None
+        self.kill_timer: threading.Timer | None = None
+        self.store = JobStore(self.local_cache_root()) if persistent else None
         self.worker: threading.Thread | None = None
         self.archive_ready_callback = None
         self.gallery_deleted_callback = None
         self.cache = None
+        if self.store:
+            for record in self.store.records():
+                gallery_id = record.pop("id")
+                logs = record.pop("logs")
+                job = Job(gallery_id=gallery_id, logs=deque(logs, maxlen=80), **record)
+                self.jobs[job.job_id] = job
+                self.active_by_gallery_id[gallery_id] = job.job_id
+                if job.status == "running":
+                    self.archive_path(gallery_id).with_name(f".{gallery_id}.cbz.{job.job_id}.tmp").unlink(missing_ok=True)
+                    if self._complete_archive(gallery_id):
+                        self._set_status(job, "succeeded")
+                    else:
+                        job.logs.append("Previous process stopped. Retry to resume completed pages.")
+                        self._set_status(job, "failed", error="interrupted by service restart")
+                elif job.status == "queued":
+                    self.queued_job_ids.append(job.job_id)
+                    self.queue.put_nowait(job)
+                else:
+                    self._remember(job)
         if autostart:
             self.start()
 
@@ -249,38 +284,151 @@ class DownloadManager:
         self.worker = threading.Thread(target=self._worker_loop, name="nh-download-worker", daemon=True)
         self.worker.start()
 
+    def _complete_archive(self, gallery_id: str) -> bool:
+        try:
+            with open_archive(self.archive_path(gallery_id)) as (archive, _info):
+                self._validate_archive(archive, gallery_id, verify_crc=True)
+            return True
+        except (OSError, *ZIP_ERRORS):
+            return False
+
+    @staticmethod
+    def _validate_archive(archive, gallery_id, *, verify_crc, cancelled=None):
+        images = {Path(item.filename).name for item in archive.filelist
+                  if not item.is_dir() and item.file_size > 0
+                  and Path(item.filename).suffix.lower() in IMAGE_SUFFIXES}
+        if not images:
+            raise ValueError("download contains no images")
+        if "cover_page.html" in archive.NameToInfo and archive.getinfo("cover_page.html").file_size <= 8 * 1024 * 1024:
+            metadata = parse_gallery_metadata(archive.read("cover_page.html").decode("utf-8", "replace"), gallery_id)
+            if metadata:
+                pages = metadata.get("pages")
+                legacy_images = metadata.get("images")
+                expected = set()
+                if isinstance(pages, list):
+                    expected = {Path(item["path"]).name for item in pages if isinstance(item, dict) and isinstance(item.get("path"), str)}
+                elif isinstance(legacy_images, dict) and isinstance(legacy_images.get("pages"), list):
+                    expected = {str(index) + suffix for index, item in enumerate(legacy_images["pages"], 1)
+                                if isinstance(item, dict)
+                                and (suffix := {"j": ".jpg", "p": ".png", "g": ".gif", "w": ".webp"}.get(item.get("t")))}
+                if expected - images:
+                    raise ValueError("download is missing expected images")
+        if verify_crc:
+            for item in archive.filelist:
+                if cancelled is not None and cancelled.is_set():
+                    raise InterruptedError("download stopped")
+                if not item.is_dir():
+                    with archive.open(item) as source:
+                        while source.read(65536):
+                            if cancelled is not None and cancelled.is_set():
+                                raise InterruptedError("download stopped")
+
     def submit(self, gallery_id: str) -> tuple[Job, bool]:
-        if not is_valid_gallery_id(gallery_id):
-            raise ValueError("gallery id must contain digits only")
+        if not is_valid_gallery_id(gallery_id) or len(gallery_id) > 18:
+            raise ValueError("gallery id must contain 1 to 18 digits")
 
-        with self.gallery_lock(gallery_id), self.lock:
-            existing_id = self.active_by_gallery_id.get(gallery_id)
-            if existing_id:
-                existing = self.jobs[existing_id]
-                if existing.status not in TERMINAL_STATUSES:
+        with self.gallery_lock(gallery_id):
+            with self.lock:
+                existing = self.jobs.get(self.active_by_gallery_id.get(gallery_id))
+                if existing and existing.status not in TERMINAL_STATUSES:
                     return existing, False
-
+                if self.stopping.is_set() or self.queue.full():
+                    raise queue.Full("download queue is full or shutting down")
             job = Job(job_id=uuid.uuid4().hex, gallery_id=gallery_id)
             archive_path = self.archive_path(gallery_id)
             if archive_path.exists():
-                job.status = "succeeded"
+                valid = self._complete_archive(gallery_id) if self.store else True
+                job.status = "succeeded" if valid else "failed"
                 job.finished_at = time.time()
+                job.error = None if valid else "existing archive failed verification"
                 job.logs.append(f"{archive_path.name} already exists")
-                if self.archive_ready_callback is not None:
-                    try:
-                        self.archive_ready_callback(archive_path)
-                    except Exception as exc:
-                        job.logs.append(f"Metadata pending: {exc}")
+                if valid:
+                    self._archive_callback(job, archive_path)
+            with self.lock:
+                if self.stopping.is_set() or self.queue.full():
+                    raise queue.Full("download queue is full or shutting down")
+                self._persist(job)
                 self.jobs[job.job_id] = job
                 self.active_by_gallery_id[gallery_id] = job.job_id
-                self.recent_job_ids.appendleft(job.job_id)
-                return job, True
-
-            self.jobs[job.job_id] = job
-            self.active_by_gallery_id[gallery_id] = job.job_id
-            self.queued_job_ids.append(job.job_id)
-            self.queue.put(job)
+                if job.status in TERMINAL_STATUSES:
+                    self._remember(job)
+                else:
+                    self.queued_job_ids.append(job.job_id)
+                    self.queue.put_nowait(job)
             return job, True
+
+    def control(self, job_id, action):
+        with self.lock:
+            job = self.jobs.get(job_id) if isinstance(job_id, str) else None
+            if not job:
+                raise FileNotFoundError("job not found")
+            if action == "cancel":
+                if job.status == "queued":
+                    self._set_status(job, "cancelled")
+                    self.queued_job_ids.remove(job.job_id)
+                elif job.status == "running" and not job.published:
+                    job.cancel.set()
+                    if self.running is job and self.process is not None:
+                        self._interrupt(self.process)
+                return job.to_dict()
+            if action != "retry" or job.status not in ("failed", "cancelled"):
+                raise ValueError("only failed or stopped jobs can be retried")
+        return self.submit(job.gallery_id)[0].to_dict()
+
+    def _interrupt(self, process):
+        if self.kill_timer is not None:
+            return
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            return
+
+        def force():
+            with self.lock:
+                if self.process is process:
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+
+        self.kill_timer = threading.Timer(2, force)
+        self.kill_timer.daemon = True
+        self.kill_timer.start()
+
+    def close(self):
+        self.stopping.set()
+        with self.lock:
+            if self.running and not self.running.published:
+                self.running.cancel.set()
+                if self.process:
+                    self._interrupt(self.process)
+        if self.worker and self.worker.is_alive():
+            self.queue.put(None)
+            self.worker.join()
+        if self.store:
+            self.store.close()
+            self.store = None
+
+    def _persist(self, job):
+        if self.store:
+            self.store.save(job)
+            job.last_saved = time.monotonic()
+
+    def _remember(self, job):
+        if job.job_id in self.recent_job_ids:
+            self.recent_job_ids.remove(job.job_id)
+        if len(self.recent_job_ids) == self.recent_job_ids.maxlen:
+            old = self.jobs.pop(self.recent_job_ids.pop(), None)
+            if old and self.active_by_gallery_id.get(old.gallery_id) == old.job_id:
+                self.active_by_gallery_id.pop(old.gallery_id, None)
+        self.recent_job_ids.appendleft(job.job_id)
+
+    def _archive_callback(self, job, archive):
+        if self.archive_ready_callback is not None:
+            try:
+                self.archive_ready_callback(archive)
+            except Exception as exc:
+                self._append_log(job, f"Metadata pending: {type(exc).__name__}")
 
     def get_job(self, job_id: str) -> Job | None:
         with self.lock:
@@ -434,81 +582,115 @@ class DownloadManager:
         while True:
             job = self.queue.get()
             try:
-                self._mark_dequeued(job)
+                with self.lock:
+                    if job is None or self.stopping.is_set():
+                        return
+                    if job.status != "queued":
+                        continue
+                    self._set_status(job, "running")
+                    self.queued_job_ids.remove(job.job_id)
+                    self.running = job
                 self._run_job(job)
+            except sqlite3.Error as exc:
+                # Preserve the durable queued/running record for recovery.
+                print(f"download store failed: {type(exc).__name__}", flush=True)
+                self.stopping.set()
+                return
             finally:
+                with self.lock:
+                    self.running = None
                 self.queue.task_done()
 
-    def _mark_dequeued(self, job: Job) -> None:
-        with self.lock:
-            try:
-                self.queued_job_ids.remove(job.job_id)
-            except ValueError:
-                pass
+    def _redact(self, message: str) -> str:
+        for name in ("NH_COOKIE", "NH_USER_AGENT"):
+            secret = self.upstream_auth.get(name) or self.env.get(name)
+            if secret:
+                message = message.replace(secret, "[redacted]")
+        return re.sub(r"(?i)(cf_clearance|csrftoken)=[^;\s]+", r"\1=[redacted]", message)[:1024]
 
     def _append_log(self, job: Job, message: str) -> None:
-        line = message.rstrip()
-        if not line:
-            return
-        with self.lock:
-            job.logs.append(line)
+        line = self._redact(message.rstrip())
+        if line:
+            with self.lock:
+                job.logs.append(line)
+                if self.store and job.status == "running" and time.monotonic() - job.last_saved >= 1:
+                    self._persist(job)
 
     def _set_status(self, job: Job, status: str, *, error: str | None = None) -> None:
         with self.lock:
+            previous = job.status, job.started_at, job.finished_at, job.error
             job.status = status
             if status == "running":
                 job.started_at = time.time()
             if status in TERMINAL_STATUSES:
                 job.finished_at = time.time()
-                if job.job_id in self.recent_job_ids:
-                    self.recent_job_ids.remove(job.job_id)
-                self.recent_job_ids.appendleft(job.job_id)
-            if error:
-                job.error = error
+            job.error = self._redact(error) if error else None
+            try:
+                self._persist(job)
+            except sqlite3.Error:
+                job.status, job.started_at, job.finished_at, job.error = previous
+                raise
+            if status in TERMINAL_STATUSES:
+                self._remember(job)
 
     def _run_job(self, job: Job) -> None:
-        self._set_status(job, "running")
         archive = self.archive_path(job.gallery_id)
-        if archive.exists():
-            self._append_log(job, f"{archive.name} already exists")
-            self._set_status(job, "succeeded")
-            return
-
         try:
-            self.storage_dir.mkdir(parents=True, exist_ok=True)
-            return_code = self._run_downloader(job)
-            with self.lock:
-                job.return_code = return_code
-            if return_code != 0:
-                raise RuntimeError(f"downloader exited with code {return_code}")
-            self._package_cbz(job)
-        except Exception as exc:  # noqa: BLE001 - keep job failures visible to clients.
+            if job.cancel.is_set():
+                raise InterruptedError("download stopped")
+            if archive.exists():
+                if self.store and not self._complete_archive(job.gallery_id):
+                    raise ValueError("existing archive failed verification")
+                self._archive_callback(job, archive)
+            else:
+                self.storage_dir.mkdir(parents=True, exist_ok=True)
+                return_code = self._run_downloader(job)
+                with self.lock:
+                    job.return_code = return_code
+                if return_code != 0:
+                    raise RuntimeError(f"downloader exited with code {return_code}")
+                self._package_cbz(job)
+        except Exception as exc:
             self._append_log(job, f"ERROR: {exc}")
-            self._set_status(job, "failed", error=str(exc))
+            self._set_status(job, "cancelled" if job.cancel.is_set() and not job.published else "failed", error=str(exc))
             return
-
         self._set_status(job, "succeeded")
 
     def _run_downloader(self, job: Job) -> int:
-        if self.downloader_command is None:
-            command = [str(self.script_path), job.gallery_id]
-        else:
-            command = [*self.downloader_command, job.gallery_id]
-
+        command = self.downloader_command if self.downloader_command is not None else [str(self.script_path)]
         self._append_log(job, f"Starting download for {job.gallery_id}")
-        with subprocess.Popen(
-            command,
-            cwd=self.project_root,
-            env={**self.env, **self.upstream_auth},
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1,
-        ) as process:
-            assert process.stdout is not None
-            for line in process.stdout:
-                self._append_log(job, line)
-            return process.wait()
+        with self.lock:
+            if job.cancel.is_set():
+                raise InterruptedError("download stopped")
+            process = subprocess.Popen(
+                [*command, job.gallery_id], cwd=self.project_root,
+                env={**self.env, **self.upstream_auth, "NH_FOLDER_PATH": str(self.storage_dir)},
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", bufsize=1,
+                start_new_session=True, pass_fds=(self.store.fd,) if self.store else (),
+            )
+            self.process = process
+        try:
+            with process:
+                assert process.stdout is not None
+                try:
+                    for line in iter(lambda: process.stdout.readline(4096), ""):
+                        self._append_log(job, line)
+                except BaseException:
+                    with self.lock:
+                        self._interrupt(process)
+                    raise
+                return process.wait()
+        finally:
+            with self.lock:
+                if self.kill_timer is not None:
+                    self.kill_timer.cancel()
+                    self.kill_timer = None
+                    if job.cancel.is_set():
+                        try:
+                            os.killpg(process.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                self.process = None
 
     def _package_cbz(self, job: Job) -> None:
         folder = self.folder_path(job.gallery_id)
@@ -516,7 +698,7 @@ class DownloadManager:
         if archive.exists():
             self._append_log(job, f"{archive.name} already exists")
             return
-        if not folder.is_dir():
+        if not folder.is_dir() or folder.is_symlink():
             raise FileNotFoundError(f"download folder not found: {folder}")
 
         temp_archive = archive.with_name(f".{archive.name}.{job.job_id}.tmp")
@@ -524,30 +706,33 @@ class DownloadManager:
         try:
             with zipfile.ZipFile(temp_archive, "x", compression=zipfile.ZIP_STORED) as zf:
                 for path in sorted(folder.rglob("*")):
-                    if not path.is_symlink() and path.is_file():
+                    if job.cancel.is_set():
+                        raise InterruptedError("download stopped")
+                    if path.is_file() and not path.is_symlink() and path.suffix not in {".part", ".aria2"}:
                         method = zipfile.ZIP_STORED if path.suffix.lower() in IMAGE_SUFFIXES else zipfile.ZIP_DEFLATED
                         zf.write(path, path.relative_to(folder), compress_type=method)
             with open_archive(temp_archive) as (zf, _info):
-                if not any(Path(item.filename).suffix.lower() in IMAGE_SUFFIXES for item in zf.filelist):
-                    raise ValueError("download contains no images")
-                if zf.testzip() is not None:
-                    raise ValueError("CBZ checksum validation failed")
+                self._validate_archive(zf, job.gallery_id, verify_crc=True, cancelled=job.cancel)
             with temp_archive.open("rb") as source:
                 os.fsync(source.fileno())
-            with self.gallery_lock(job.gallery_id):
+            with self.gallery_lock(job.gallery_id), self.lock:
+                if job.cancel.is_set():
+                    raise InterruptedError("download stopped")
+                if archive.exists():
+                    raise FileExistsError("archive appeared before publication")
                 os.replace(temp_archive, archive)
+                job.published = True
                 directory = os.open(archive.parent, os.O_RDONLY | os.O_DIRECTORY)
                 try:
                     os.fsync(directory)
                 finally:
                     os.close(directory)
-            shutil.rmtree(folder)
+            try:
+                shutil.rmtree(folder)
+            except OSError as exc:
+                self._append_log(job, f"Archive published. Download folder cleanup failed ({type(exc).__name__}).")
             self._append_log(job, f"Created {archive}")
-            if self.archive_ready_callback is not None:
-                try:
-                    self.archive_ready_callback(archive)
-                except Exception as exc:  # Metadata repair is independent from the completed download.
-                    self._append_log(job, f"Metadata pending: {exc}")
+            self._archive_callback(job, archive)
         except Exception:
             temp_archive.unlink(missing_ok=True)
             raise
@@ -634,11 +819,15 @@ class LocalLibrary:
         self._last_random_ids: tuple[str, ...] = ()
         self._random_lock = threading.Lock()
         self.database = LibraryDatabase(manager.storage_dir)
+        low_resource = self.env.get("NH_LOW_RESOURCE_MODE", "").lower() in {"1", "true"}
         self.indexer = LibraryIndexer(
             self.database,
             self._fetch_index_metadata,
             autostart=cache_autostart if index_autostart is None else index_autostart,
+            request_interval=2 if low_resource else 1,
+            scan_interval=1800 if low_resource else 300,
         )
+        self.state = LibraryState(self)
         self.manager.archive_ready_callback = self._archive_ready
         self.manager.gallery_deleted_callback = self.database.delete_gallery
 
@@ -1083,7 +1272,11 @@ def make_handler(
                 self._send_json({"error": "id must be a string of digits"}, status=HTTPStatus.BAD_REQUEST)
                 return
 
-            job, created = manager.submit(gallery_id)
+            try:
+                job, created = manager.submit(gallery_id)
+            except queue.Full:
+                self._send_json({"error": "download queue is full"}, status=HTTPStatus.SERVICE_UNAVAILABLE)
+                return
             status = HTTPStatus.ACCEPTED if created else HTTPStatus.OK
             self._send_json(job.to_dict(), status=status)
 
@@ -1172,6 +1365,14 @@ def make_library_handler(
 ) -> type[BaseHTTPRequestHandler]:
     base_path = normalize_base_path(base_path)
     catalog = CatalogAPI(library)
+    state = library.state
+    management = {
+        "/reading": (state.history, state.clear_history),
+        "/collections": (state.collections, state.update_collection),
+        "/storage": (lambda _params: state.storage(), state.configure),
+        "/maintenance": (state.maintenance.list, state.maintenance.start),
+        "/queue/control": (None, lambda payload: library.manager.control(payload.get("job"), payload.get("action"))),
+    }
 
     class NhLibraryRequestHandler(BaseHTTPRequestHandler):
         server_version = "NhLocalLibraryHTTP/1.0"
@@ -1213,9 +1414,11 @@ def make_library_handler(
             if path == f"{LOCAL_API_PREFIX}/catalog" or path.startswith(f"{LOCAL_API_PREFIX}/catalog/"):
                 self._send_catalog(path.removeprefix(f"{LOCAL_API_PREFIX}/catalog"), parse_qs(parsed.query))
                 return
+            if self._management(path, query=parsed.query):
+                return
             app_path = path.rstrip("/")
             if (
-                app_path in {"", "/downloads", "/downloads/random", "/downloads/search", "/search", "/queue", "/settings"}
+                app_path in {"", "/downloads", "/downloads/random", "/downloads/search", "/search", "/queue", "/settings", "/collections", "/reading"}
                 or app_path.removeprefix("/").removeprefix("downloads/") in DIRECTORIES
                 or GALLERY_PAGE_RE.fullmatch(path)
                 or GALLERY_READER_RE.fullmatch(path)
@@ -1300,6 +1503,8 @@ def make_library_handler(
             if path is None:
                 self._send_json({"error": "not found"}, status=HTTPStatus.NOT_FOUND)
                 return
+            if self._management(path, mutation=True):
+                return
             auth_update = path == f"{LOCAL_API_PREFIX}/settings/upstream"
             if path not in {
                 f"{LOCAL_API_PREFIX}/settings/upstream",
@@ -1375,7 +1580,11 @@ def make_library_handler(
             if not is_valid_gallery_id(gallery_id):
                 self._send_json({"error": "id must be a string of digits"}, status=HTTPStatus.BAD_REQUEST)
                 return
-            job, created = library.manager.submit(gallery_id)
+            try:
+                job, created = library.manager.submit(gallery_id)
+            except queue.Full:
+                self._send_json({"error": "download queue is full"}, status=HTTPStatus.SERVICE_UNAVAILABLE)
+                return
             self._send_json(job.to_dict(), status=HTTPStatus.ACCEPTED if created else HTTPStatus.OK)
 
         def do_DELETE(self) -> None:
@@ -1396,6 +1605,42 @@ def make_library_handler(
                 return
             result = library.manager.delete_gallery(gallery_id)
             self._send_json(result, status=HTTPStatus.CONFLICT if result.get("blocked") else HTTPStatus.OK)
+
+        def _management(self, path: str, *, query="", mutation=False) -> bool:
+            if not path.startswith(LOCAL_API_PREFIX + "/"):
+                return False
+            route = path.removeprefix(LOCAL_API_PREFIX)
+            methods = management.get(route)
+            reading = re.fullmatch(r"/reading/([0-9]{1,18})", route)
+            collection = re.fullmatch(r"/collections/([0-9]{1,18})", route)
+            if reading:
+                gallery_id = reading[1]
+                methods = (lambda _params: state.reading(gallery_id),
+                           lambda payload: state.update_reading(gallery_id, payload))
+            if collection:
+                methods = (lambda params: state.collections(params, int(collection[1])), None)
+            if methods is None:
+                return False
+            operation = methods[mutation]
+            if operation is None:
+                return False
+            origin = self.headers.get("Origin")
+            host = self.headers.get("Host")
+            if (self.headers.get("Sec-Fetch-Site") in {"cross-site", "same-site"}
+                    or (origin and origin not in (f"http://{host}", f"https://{host}"))
+                    or (mutation and self.headers.get_content_type() != "application/json")):
+                self._send_json({"error": "same-origin request required"}, status=HTTPStatus.FORBIDDEN)
+                return True
+            try:
+                arguments = self._read_json() if mutation else {name: values[0] for name, values in parse_qs(query).items()}
+                self._send_json(operation(arguments))
+            except FileNotFoundError as exc:
+                self._send_json({"error": str(exc)}, status=HTTPStatus.NOT_FOUND)
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+            except (OSError, sqlite3.Error, queue.Full, *ZIP_ERRORS):
+                self._send_json({"error": "library operation unavailable"}, status=HTTPStatus.SERVICE_UNAVAILABLE)
+            return True
 
         def _send_catalog(self, path: str, params: dict[str, list[str]]) -> None:
             try:
@@ -1653,6 +1898,8 @@ def build_arg_parser(env: dict[str, str] | None = None) -> argparse.ArgumentPars
     parser.add_argument("--cookie-file", default=env.get("NH_COOKIE_FILE"), help="legacy cookie.sh file")
     parser.add_argument("--download-script", default=env.get("NH_DOWNLOAD_SCRIPT", str(PROJECT_ROOT / "nh2_requireCfToken.sh")))
     parser.add_argument("--storage-dir", default=env.get("NH_FOLDER_PATH"))
+    parser.add_argument("--low-resource-mode", action=argparse.BooleanOptionalAction, default=None)
+    parser.add_argument("--download-parallel", type=int)
     parser.add_argument("--html-cache-ttl", type=int, help="HTML freshness lifetime in seconds")
     parser.add_argument("--api-cache-ttl", type=int, help="public read-only API freshness lifetime in seconds")
     parser.add_argument("--html-cache-max-age", type=int, help="remove HTML cache entries unused for this many seconds")
@@ -1722,6 +1969,14 @@ def main() -> None:
             env = load_cookie_env(legacy_cookie, env)
     if args.storage_dir:
         env["NH_FOLDER_PATH"] = args.storage_dir
+    if args.low_resource_mode is not None:
+        env["NH_LOW_RESOURCE_MODE"] = str(args.low_resource_mode).lower()
+    if args.download_parallel is not None:
+        if args.download_parallel <= 0:
+            raise SystemExit("--download-parallel must be positive")
+        env["NH_PARALLEL"] = str(args.download_parallel)
+    if env.get("NH_LOW_RESOURCE_MODE", "").lower() in {"1", "true"}:
+        env.setdefault("NH_CACHE_EVICTION_BATCH_ENTRIES", "64")
     cache_args = {
         "NH_HTML_CACHE_TTL_SECONDS": args.html_cache_ttl,
         "NH_API_CACHE_TTL_SECONDS": args.api_cache_ttl,
@@ -1747,7 +2002,8 @@ def main() -> None:
         script_path=Path(args.download_script),
         storage_dir=expand_path(env.get("NH_FOLDER_PATH", str(Path.home() / "nh"))),
         env=env,
-        autostart=not maintenance_mode or restore_mode,
+        persistent=not maintenance_mode,
+        autostart=False,
     )
     configured_networks = [
         item.strip() for item in env.get("NH_ALLOWED_NETWORKS", "").split(",") if item.strip()
@@ -1760,6 +2016,8 @@ def main() -> None:
     library = LocalLibrary(
         manager, env=env, cache_autostart=not maintenance_mode, index_autostart=not maintenance_mode
     )
+    if restore_mode or not maintenance_mode:
+        manager.start()
     if maintenance_mode:
         if args.restore_library_db is not None:
             restore_library_from_database(
@@ -1798,10 +2056,21 @@ def main() -> None:
     print(f"nh local library server listening on http://{library_host}:{args.library_port}{base_path or '/'}")
     print("allowed networks:", ", ".join(str(network) for network in networks))
     print("trusted proxies:", ", ".join(str(network) for network in trusted_proxies) or "none")
+    def shutdown(_signum, _frame):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, shutdown)
     try:
         httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
     finally:
+        httpd.server_close()
         library_httpd.shutdown()
+        manager.close()
+        library.state.maintenance.stop.set()
+        library.indexer.stop_event.set()
+        library.cache.close()
         library_httpd.server_close()
 
 

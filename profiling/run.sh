@@ -23,7 +23,7 @@ concurrency=${NH_PROFILE_CONCURRENCY:-4}
 labels=()
 images=()
 profile_dir="$repo/profiling"
-host=$(hostname)
+host=$(uname -n)
 {
     uname -a
     cat /proc/meminfo

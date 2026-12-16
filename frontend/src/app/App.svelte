@@ -16,6 +16,7 @@
   const reader = () => import('../pages/ReaderPage.svelte');
   const detail = () => import('../pages/DetailPage.svelte');
   const queue = () => import('../pages/QueuePage.svelte');
+  const library = () => import('../pages/LibraryPage.svelte');
   const settings = () => import('../pages/SettingsPage.svelte');
 
   onMount(() => {
@@ -61,6 +62,10 @@
       {#await queue()}{@render loading()}
       {:then module}<module.default />
       {:catch}<ErrorState message="The queue could not be loaded." retry={() => location.reload()} />{/await}
+    {:else if current.path === '/reading' || current.path === '/collections'}
+      {#await library()}{@render loading()}
+      {:then module}<module.default reading={current.path === '/reading'} {params} />
+      {:catch}<ErrorState message="The library tools could not be loaded." retry={() => location.reload()} />{/await}
     {:else if current.path === '/settings'}
       {#await settings()}{@render loading()}
       {:then module}<module.default />

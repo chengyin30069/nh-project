@@ -1,8 +1,8 @@
 <script lang="ts">
   import { Trash2 } from 'lucide-svelte';
   import Button from './Button.svelte';
-  let { count, title, onconfirm, oncancel, fallbackFocus }: {
-    count: number; title?: string; onconfirm: () => void; oncancel: () => void;
+  let { count, title, headingText, detail, confirmLabel, onconfirm, oncancel, fallbackFocus }: {
+    count: number; title?: string; headingText?: string; detail?: string; confirmLabel?: string; onconfirm: () => void; oncancel: () => void;
     fallbackFocus?: () => HTMLElement | undefined;
   } = $props();
   const heading = $props.id();
@@ -26,12 +26,12 @@
 <dialog bind:this={dialog} aria-labelledby={heading} onclose={restoreFocus} oncancel={event => { event.preventDefault(); oncancel(); }} onclick={event => { if (event.target === dialog) oncancel(); }}>
   <div class="body">
     <span class="icon"><Trash2 size={22} /></span>
-    <h2 id={heading}>Delete {count} {count === 1 ? 'gallery' : 'galleries'}?</h2>
+    <h2 id={heading}>{headingText ?? ('Delete ' + count + (count === 1 ? ' gallery?' : ' galleries?'))}</h2>
     {#if title}<p class="muted">{title}</p>{/if}
-    <p class="muted">The downloaded CBZ {count === 1 ? 'archive' : 'archives'} and local cache will be removed.</p>
+    <p class="muted">{detail ?? ('The downloaded CBZ ' + (count === 1 ? 'archive' : 'archives') + ' and local cache will be removed.')}</p>
     <div class="actions">
       <Button onclick={oncancel} autofocus>Cancel</Button>
-      <Button onclick={onconfirm} tone="danger">Delete {count === 1 ? 'gallery' : count + ' galleries'}</Button>
+      <Button onclick={onconfirm} tone="danger">{confirmLabel ?? ('Delete ' + (count === 1 ? 'gallery' : count + ' galleries'))}</Button>
     </div>
   </div>
 </dialog>

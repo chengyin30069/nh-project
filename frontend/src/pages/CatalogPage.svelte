@@ -114,7 +114,8 @@
       {#if result?.stale}<Badge tone="warning">Cached results</Badge>{/if}
     </div>
   </div>
-  {#if info.path === '/'}<a class="control" href={withBase('/random/')}><Shuffle size={15} /> Random gallery</a>{/if}
+  {#if info.path === '/'}<div class="random-tools"><a class="control" href={withBase('/reading/?mode=continue')}>Continue reading</a>
+    <a class="control" href={withBase('/random/')}><Shuffle size={15} /> Random gallery</a></div>{/if}
   {#if info.random}
     <div class="random-tools">
       <Range label="Random galleries" min={1} max={50} value={drawDraft} oninput={value => drawDraft = value} />

@@ -1,7 +1,8 @@
 <script lang="ts">
   import { KeyRound } from 'lucide-svelte';
   import { api } from '../api/client';
-  import { preferences, setReaderMode } from '../features/preferences.svelte';
+  import { preferences, setReaderMode, setReaderKeys } from '../features/preferences.svelte';
+  import StoragePanel from '../components/StoragePanel.svelte';
   import Button from '../components/ui/Button.svelte';
   import Select from '../components/ui/Select.svelte';
 
@@ -58,7 +59,15 @@
       <option value="fit">Fit page</option><option value="original">Original size</option>
     </Select>
   </div>
+  <div>
+    <label for="reader-keys">Page-turn shortcuts</label>
+    <Select id="reader-keys" label="Page-turn shortcuts" value={preferences.readerKeys}
+      onchange={event => setReaderKeys(event.currentTarget.value)}>
+      <option value="arrows">← / →</option><option value="ad">A / D</option><option value="hl">H / L</option>
+    </Select>
+  </div>
 </section>
+<StoragePanel />
 <style>
   h1 { margin-bottom: var(--space-5); }
   section { max-width: 740px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--rail); padding: clamp(16px, 3vw, 28px); margin-bottom: var(--space-4); }

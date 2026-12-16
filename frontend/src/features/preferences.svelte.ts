@@ -2,6 +2,7 @@ import { basePath } from '../app/paths';
 
 type ReaderMode = 'fit' | 'original';
 const readerKey = 'nh-reader-mode:' + (basePath || '/');
+const keysKey = 'nh-reader-keys:' + (basePath || '/');
 const columnsKey = 'nh-gallery-columns:' + (basePath || '/');
 
 function loadMode(): ReaderMode {
@@ -20,7 +21,17 @@ function loadColumns() {
   return 5;
 }
 
-export const preferences = $state({ readerMode: loadMode(), galleryColumns: loadColumns() });
+function loadKeys() {
+  try { return localStorage.getItem(keysKey) || 'arrows'; }
+  catch { return 'arrows'; }
+}
+
+export function setReaderKeys(keys: string) {
+  preferences.readerKeys = keys;
+  try { localStorage.setItem(keysKey, keys); } catch { /* The current tab retains shortcuts. */ }
+}
+
+export const preferences = $state({ readerMode: loadMode(), galleryColumns: loadColumns(), readerKeys: loadKeys() });
 
 export function setGalleryColumns(columns: number) {
   preferences.galleryColumns = columns;
@@ -41,6 +52,7 @@ export function setReaderMode(mode: ReaderMode) {
 export function syncPreferences() {
   function sync(event: StorageEvent) {
     if (event.key === readerKey || event.key === null) preferences.readerMode = loadMode();
+    if (event.key === keysKey || event.key === null) preferences.readerKeys = loadKeys();
     if (event.key === columnsKey || event.key === null) preferences.galleryColumns = loadColumns();
   }
   window.addEventListener('storage', sync);

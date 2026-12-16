@@ -55,11 +55,14 @@ throwhelp() {
 # a job management system to ensure the script only exit 
 # when all the things are done
 declare JOBS=()
+declare FAILED_JOBS=0
 update_jobs() {
 	declare UPDATED=()
 	for PID in "${JOBS[@]}"; do 
 		if ps -p "$PID" >> /dev/null ; then
 			UPDATED+=("$PID")
+		elif ! wait "$PID"; then
+			FAILED_JOBS=1
 		fi
 	done;
 	JOBS=("${UPDATED[@]}")
@@ -68,6 +71,7 @@ wait_for_jobs() {
 	while [ -n "${JOBS[*]}" ]; do 
 		# echo waiting for "${JOBS[@]}"
 		update_jobs;
+		if [ -n "${JOBS[*]}" ]; then sleep 0.2; fi
 	done;
 }
 finish() { 
@@ -298,7 +302,7 @@ download_with_auto_retry() {
 	declare URL="$2"
 	# touch "$FILENAME"
 
-	aria2c -x4 -q -o "$FILENAME" "$URL"
+	aria2c -x4 -q --continue=true --auto-file-renaming=false -o "$FILENAME.part" "$URL"
 	declare LAST_WGET_DOWNLOAD_RET=$?
 		# by using `dig i${n}.nhentai.net`, we can see only these three
 		# servers have IPv4 addresses and are thus valid
@@ -313,15 +317,17 @@ download_with_auto_retry() {
 		declare ALTER_URL
 		ALTER_URL=$(echo "$URL" | sed -E "s/\/\/(i|t)[0-9]*\./\/\/\1${ALTER_MEDIA_SERVER}./")
 		echo "$FILENAME error. Retrying with media_server=$ALTER_MEDIA_SERVER ($i/$MAX_RETRY)..."
-		aria2c -x4 -q -o "$FILENAME" "$ALTER_URL"
+		aria2c -x4 -q --continue=true --auto-file-renaming=false -o "$FILENAME.part" "$ALTER_URL"
 		LAST_WGET_DOWNLOAD_RET=$?
 	done
 
 	# tell the user that some file is downloaded
-	if [ "$LAST_WGET_DOWNLOAD_RET" -eq 0 ]; then
+	if [ "$LAST_WGET_DOWNLOAD_RET" -eq 0 ] && [ -s "$FILENAME.part" ]; then
+		mv -- "$FILENAME.part" "$FILENAME" || return 1
 		echo "$FILENAME downloaded"
 	else
 		echo "$FILENAME failed to download"
+		return 1
 	fi
 }
 
@@ -355,6 +361,7 @@ for ID in "${ID_LIST[@]}"; do
     
     COVER_HTML="$(wget -O - "https://nhentai.net/g/$ID/" "${COVER_WGET_EXTRA_ARGS[@]}")"
 
+	[ -n "$COVER_HTML" ] || throw "Could not fetch gallery #$ID"
 	echo "$COVER_HTML" > "$ID/cover_page.html"
 	
 	# extract page count for automatic parallel adjustment
@@ -395,7 +402,7 @@ for ID in "${ID_LIST[@]}"; do
 		FILENAME="$ID/$(echo "$URL" | sed -E 's/.*\/([^\/]+)/\1/' )"
 
 		# check if file exists; if do, skip it
-		if [ -e "$FILENAME" ]; then
+		if [ -s "$FILENAME" ] && [ ! -e "$FILENAME.aria2" ]; then
 			continue
 		fi
 
@@ -412,5 +419,6 @@ for ID in "${ID_LIST[@]}"; do
 done
 
 wait_for_jobs
+exit "$FAILED_JOBS"
 
 # == END OF main ==

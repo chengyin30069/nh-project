@@ -15,6 +15,7 @@ CONFIG_KEYS = {
         "library_host",
         "library_port",
         "base_path",
+        "low_resource_mode",
         "allowed_networks",
         "trusted_proxies",
     },
@@ -44,6 +45,7 @@ ENV_FIELDS = {
     ("server", "library_host"): "NH_LIBRARY_HOST",
     ("server", "library_port"): "NH_LIBRARY_PORT",
     ("server", "base_path"): "NH_BASE_PATH",
+    ("server", "low_resource_mode"): "NH_LOW_RESOURCE_MODE",
     ("paths", "storage"): "NH_FOLDER_PATH",
     ("paths", "download_script"): "NH_DOWNLOAD_SCRIPT",
     ("paths", "legacy_cookie_file"): "NH_COOKIE_FILE",
@@ -120,7 +122,7 @@ def config_environment(config: dict[str, Any], config_path: Path | None) -> dict
             value = " ".join(str(item) for item in value)
         if keys[0] == "paths":
             value = _resolve_config_path(str(value), config_path)
-        env[env_name] = str(value)
+        env[env_name] = str(value).lower() if isinstance(value, bool) else str(value)
     networks = config.get("server", {}).get("allowed_networks")
     if networks is not None:
         env["NH_ALLOWED_NETWORKS"] = ",".join(str(item) for item in networks)
@@ -146,6 +148,8 @@ def _validate_config(config: dict[str, Any]) -> None:
     for name in ("port", "library_port"):
         if name in server and (not isinstance(server[name], int) or isinstance(server[name], bool) or not 1 <= server[name] <= 65535):
             raise ValueError(f"server.{name} must be an integer from 1 through 65535")
+    if "low_resource_mode" in server and type(server["low_resource_mode"]) is not bool:
+        raise ValueError("server.low_resource_mode must be a boolean")
     base_path = server.get("base_path")
     if base_path is not None and not isinstance(base_path, str):
         raise ValueError("server.base_path must be a string")

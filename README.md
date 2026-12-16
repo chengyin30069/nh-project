@@ -105,6 +105,9 @@ return to normal browsing.
 Local artist and group directories expose each name in a pipe-separated alias
 as a browse link.
 
+Use **Reading** to resume or review progress and **Collections** to organize galleries.
+**Settings** shows cache, storage, and maintenance controls.
+
 Existing URLs, including `/downloads/g/{id}/[page/]`, remain usable. The
 Firefox extension and API clients still use port 8765. The new frontend uses
 same-origin APIs under `/_nh-local/api/`. Existing CBZ files, the SQLite

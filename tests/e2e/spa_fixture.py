@@ -114,7 +114,8 @@ class FixtureManager(DownloadManager):
         folder = self.folder_path(job.gallery_id)
         folder.mkdir(exist_ok=True)
         (folder / "cover_page.html").write_text(archive_source(int(job.gallery_id)), encoding="utf-8")
-        (folder / "1.png").write_bytes(artwork(int(job.gallery_id) % len(COLORS)))
+        for page in range(1, 9):
+            (folder / f"{page}.png").write_bytes(artwork(int(job.gallery_id) % len(COLORS)))
         return 0
 
     def delete_gallery(self, gallery_id):
@@ -194,7 +195,7 @@ def run():
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         storage = Path(tmp)
-        manager = FixtureManager(storage_dir=storage)
+        manager = FixtureManager(storage_dir=storage, persistent=True)
         library = FixtureLibrary(manager, cache_autostart=False)
         for gallery_id in (9, 100, 101, *range(2000, 2060)):
             archive = storage / f"{gallery_id}.cbz"

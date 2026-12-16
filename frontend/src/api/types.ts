@@ -1,4 +1,4 @@
-export type JobStatus = 'queued' | 'running' | 'succeeded' | 'failed';
+export type JobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
 
 export interface GalleryStatus {
   id: string;
@@ -62,6 +62,9 @@ export interface Reader {
   preview: boolean;
   image: string;
   nextImage: string;
+  preloadImages: string[];
+  title: string;
+  version: string;
 }
 
 export interface Job {
@@ -89,4 +92,74 @@ export type Outcome = 'succeeded' | 'skipped' | 'failed';
 export interface BatchResult {
   results: { id: string; outcome: Outcome; error: string | null; state: GalleryStatus }[];
   counts: Record<Outcome, number>;
+}
+
+export interface PageResult<T> {
+  items: T[];
+  total: number;
+  page: number;
+  pages: number;
+}
+
+export interface ReadingProgress {
+  id: string;
+  title: string;
+  last_page: string;
+  page_count: number;
+  last_read_at: number;
+  completed: boolean;
+  available: boolean;
+}
+
+export interface ReadingState {
+  progress: ReadingProgress | null;
+  bookmarks: string[];
+}
+
+export interface Collection {
+  id: number;
+  name: string;
+  count: number;
+}
+
+export interface CollectionItem {
+  id: string;
+  title: string;
+  available: boolean;
+}
+
+export interface CachePool {
+  bytes: number;
+  high: number;
+  low: number;
+  entries: number;
+  hits: number;
+  misses: number;
+  running: boolean;
+  blocked: boolean;
+  last_cleanup: number;
+  freed_bytes: number;
+  failures: number;
+}
+
+export interface StorageStatus {
+  pools: Record<'html' | 'preview' | 'extract', CachePool>;
+  available_bytes: number;
+  library_bytes: number;
+  database_bytes: number;
+  books: number;
+  cpu_seconds: number;
+  peak_rss_kib: number;
+  target_percent: number;
+  preload: number;
+  parallel: number;
+}
+
+export interface MaintenanceTask {
+  id: number;
+  kind: 'quick' | 'crc' | 'duplicates' | 'metadata' | 'backup';
+  status: string;
+  checked: number;
+  issue_count: number;
+  created_at: number;
 }

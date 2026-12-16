@@ -148,3 +148,41 @@ with the same mounts. Older releases read ZIP_STORED CBZs and resume their
 legacy extraction behavior. Remove new cache configuration keys from a copy
 of the mounted YAML before giving it to the old image. Use [profiling](../profiling/README.md)
 to collect comparable results with synthetic data.
+
+## vNext.2 library state and recovery
+
+`library.sqlite3` now also stores reading history, bookmarks, collections,
+and maintenance reports. The additive upgrade runs on startup. Library
+deletion preserves reading progress and collection memberships, which show
+the archive as unavailable until it returns. Reset progress clears one
+record, and Clear history removes reading history while retaining bookmarks.
+
+Settings → Storage & performance shows indexed bytes, cache activity, and
+runtime limits. Runtime limits reset after restart. For persistent lower
+download concurrency, add `low_resource_mode: true` under `server:` and
+omit `download.parallel`, or explicitly set `download.parallel: 8`.
+The quick archive check inspects the ZIP directory. Full CRC reads all
+supported pages and can take substantially longer. CRC reports, duplicate
+hashes, and pending metadata are available in the maintenance panel.
+
+The background **Back up library database** action uses SQLite's backup API.
+The last five archives are in `.nh-local/backups/library-*.sqlite3`. To restore,
+stop the application, retain the existing database and any sidecars together
+as a recovery copy, and install a copy of the chosen backup as
+`.nh-local/library.sqlite3`. Check that the restored file is writable by the
+Compose UID/GID and contains the intended snapshot before starting the service.
+
+The active queue is in a separate `.nh-local/jobs.sqlite3`, with a process
+lock in `jobs.lock`. Keep this database with the storage volume. A stopped
+service permits a direct filesystem copy of the queue and its sidecars.
+Queued jobs resume on startup. A previously running job is validated if it
+published an archive, or marked failed for explicit retry. **Stop** terminates
+the download process group. Retry retains completed pages and resumes
+`.part` files handled by aria2. Existing incomplete archives are reported
+without replacement. Recent history retains the last 30 terminal jobs.
+
+To downgrade, stop the container and preserve both databases and sidecars
+before starting the earlier image. Older images ignore vNext.2 reading
+state and the durable queue, and new work submitted while downgraded will
+use that older queue behavior. Remove `server.low_resource_mode` from the
+older image's YAML copy and keep the vNext.2 database backups.

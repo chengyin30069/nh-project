@@ -36,7 +36,7 @@ export function classify(pathname: string) {
 
 export function isAppPath(path: string) {
   const route = classify(path);
-  return route.catalog || !!route.gallery || ['/queue', '/settings'].includes(route.path);
+  return route.catalog || !!route.gallery || ['/queue', '/settings', '/reading', '/collections'].includes(route.path);
 }
 
 export function urlWith(path: string, params: Record<string, string | number | undefined>) {

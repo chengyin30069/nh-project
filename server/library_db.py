@@ -766,10 +766,12 @@ class LibraryIndexer:
         *,
         autostart: bool = True,
         request_interval: float = 1.0,
+        scan_interval: float = 300,
     ) -> None:
         self.database = database
         self.fetch_metadata = fetch_metadata
         self.request_interval = request_interval
+        self.scan_interval = scan_interval
         self.stop_event = threading.Event()
         self.wake_event = threading.Event()
         self.worker: threading.Thread | None = None
@@ -818,5 +820,5 @@ class LibraryIndexer:
                 if not self.database.storage_dir.exists():
                     return
                 print(f"library indexer failed: {exc}", flush=True)
-            self.wake_event.wait(300)
+            self.wake_event.wait(self.scan_interval)
             self.wake_event.clear()

@@ -119,10 +119,14 @@ test('normal clicks, selection tabs, reverse marquee and auto-scroll', async ({ 
   await link.click();
   await expect(page).toHaveURL(/\/g\/9\//);
   await page.goBack();
-  const tab = context.waitForEvent('page');
-  await link.click({ modifiers: ['Control'] });
-  const opened = await tab;
-  await opened.waitForURL(/\/nh\/g\/9\//, { waitUntil: 'commit', timeout: 15000 });
+  await expect(page).toHaveURL(/\/nh\/search\//);
+  await expect(cards(page)).toHaveCount(36);
+  await page.bringToFront();
+  const [opened] = await Promise.all([
+    context.waitForEvent('page'),
+    link.click({ modifiers: ['Control'] }),
+  ]);
+  await expect(opened).toHaveURL(/\/nh\/g\/9\//, { timeout: 15000 });
   await opened.close();
   await page.bringToFront();
   await drag(page, '1001', '9');

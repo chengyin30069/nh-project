@@ -1,4 +1,5 @@
 <script lang="ts">
+  import CollectionPicker from './CollectionPicker.svelte';
   import type { Snippet } from 'svelte';
   import { Download, MousePointer2, Trash2, X } from 'lucide-svelte';
   import type { Gallery } from '../api/types';
@@ -141,6 +142,7 @@
   <section class="batch-bar" aria-label="Batch actions">
     <span role="status"><strong>{selected.size} selected</strong></span>
     <div class="batch-buttons">
+      <CollectionPicker ids={[...selected]} />
       <Button tone="primary" disabled={!toDownload.length || downloads.busy} onclick={batchDownload}>
         <Download size={16} /> Download items ({toDownload.length})
       </Button>

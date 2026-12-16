@@ -14,6 +14,8 @@
   import Skeleton from '../components/ui/Skeleton.svelte';
   import GalleryGrid from '../components/GalleryGrid.svelte';
   import Spinner from '../components/ui/Spinner.svelte';
+  import CollectionPicker from '../components/CollectionPicker.svelte';
+  import type { ReadingState } from '../api/types';
   import Cover from '../components/Cover.svelte';
 
   let { id }: { id: string } = $props();
@@ -21,6 +23,22 @@
   let error = $state('');
   let retry = $state(0);
   let confirming = $state(false);
+  let reading = $state<ReadingState>();
+  let readingError = $state('');
+  let resumePage = $derived(reading?.progress?.available ? reading.progress.last_page : result?.pages[0]?.number);
+
+  $effect(() => {
+    const gallery = id;
+    let stale = false;
+    api.reading(gallery).then(data => { if (!stale) reading = data; }).catch(() => {});
+    return () => { stale = true; };
+  });
+
+  async function readingAction(action: string) {
+    readingError = '';
+    try { reading = await api.updateReading(id, {action, title:result?.title ?? ''}); }
+    catch (error) { readingError = error instanceof Error ? error.message : 'Could not update progress.'; }
+  }
   let showingRelated = $state(false);
   let related = $state<Gallery[] | null>(null);
   let relatedError = $state('');
@@ -109,7 +127,7 @@
   <section class="detail">
     <div class="hero-cover">
       {#if result.pages[0]}
-        <a href={withBase(galleryUrl(id, result.pages[0].number))} aria-label="Open reader">
+        <a href={withBase(galleryUrl(id, resumePage))} aria-label="Open reader">
           <Cover src={result.thumbnail} fallback={result.pages[0].image} alt={result.title} eager />
         </a>
       {:else}<Cover src={result.thumbnail} alt={result.title} eager />{/if}
@@ -127,6 +145,9 @@
       <div class="actions">
         {#if result.pages[0]}
           <a class="control primary" href={withBase(galleryUrl(id, result.pages[0].number))}><BookOpen size={18} /> {local ? 'Read locally' : 'Read preview'}</a>
+          {#if reading?.progress?.available}
+            <a class="control" href={withBase(galleryUrl(id,resumePage))}>Continue reading</a>
+          {/if}
         {/if}
         {#if local}
           <Button tone="danger" onclick={() => confirming = true} disabled={downloads.busy || active}><Trash2 size={16} /> Delete</Button>
@@ -134,6 +155,16 @@
           <Button onclick={() => void applyBatch('download', [id])} disabled={downloads.busy || active}><Download size={16} /> {status?.status === 'failed' ? 'Retry download' : 'Download'}</Button>
         {/if}
       </div>
+      <div class="actions">
+        <CollectionPicker ids={[id]} />
+        {#if result.pages.length}
+          <Button onclick={() => void readingAction(reading?.progress?.completed ? 'unread' : 'complete')}>
+            {reading?.progress?.completed ? 'Mark unread' : 'Mark read'}
+          </Button>
+          {#if reading?.progress}<Button onclick={() => void readingAction('reset')}>Reset progress</Button>{/if}
+        {/if}
+      </div>
+      {#if readingError}<p class="muted" role="alert">{readingError}</p>{/if}
       {#if status?.error}<p class="muted">{status.error}</p>{/if}
       {#if result.pending && local}<p class="muted">Metadata indexing is pending.</p>{/if}
       {#if result.tags.length}

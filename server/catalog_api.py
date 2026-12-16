@@ -6,6 +6,7 @@ from html.parser import HTMLParser
 import json
 from pathlib import Path
 import re
+import time
 from typing import TYPE_CHECKING
 from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
@@ -391,5 +392,14 @@ class CatalogAPI:
             valid = 1 <= index <= count and str(index) == page
             image = f"/preview-media/{gallery_id}/{index}" if valid else ""
             next_image = f"/preview-media/{gallery_id}/{index + 1}" if valid and index < count else ""
+        titles = metadata.get("title") if not local else None
+        title = titles.get("english") if isinstance(titles, dict) else None
         return {"id": gallery_id, "page": page, "pages": list(pages), "preview": not local,
-                "image": image, "nextImage": next_image}
+                "image": image, "nextImage": next_image, "version": str(time.time_ns()),
+                "title": title[:1000] if isinstance(title, str) else "",
+                "preload": self.library.state.preload,
+                "preloadImages": ([item.url for item in manifest.images[index + 1:index + 1 + self.library.state.preload]]
+                                  if local and index >= 0 else
+                                  [f"/preview-media/{gallery_id}/{number}" for number in
+                                   range(index + 1, min(len(pages), index + self.library.state.preload) + 1)]
+                                  if not local and valid else [])}

@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
-  import { ChevronDown, Compass, Download, Folder, Settings2, Shuffle, Tags } from 'lucide-svelte';
+  import { BookOpen, ChevronDown, Compass, Download, Folder, FolderHeart, Settings2, Shuffle, Tags } from 'lucide-svelte';
   import { classify, directories, withBase } from '../app/paths';
   import { downloads } from '../features/downloads.svelte';
   import SearchBar from './SearchBar.svelte';
@@ -15,6 +15,8 @@
     { name: 'Discover', path: '/', icon: Compass },
     { name: 'Downloads', path: '/downloads/', icon: Folder },
     { name: 'Random downloads', path: '/downloads/random/', icon: Shuffle },
+    { name: 'Reading', path: '/reading/', icon: BookOpen },
+    { name: 'Collections', path: '/collections/', icon: FolderHeart },
   ];
 
   function closeTaxonomy(event: KeyboardEvent) {

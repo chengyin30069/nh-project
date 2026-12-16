@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { api } from '../api/client';
   import { ArrowUpRight, Download } from 'lucide-svelte';
   import { galleryUrl, withBase } from '../app/paths';
   import { downloads, refreshQueue } from '../features/downloads.svelte';
@@ -11,6 +12,16 @@
 
   let queue = $derived(downloads.queue);
   let jobs = $derived(queue ? [...queue.running, ...queue.queued, ...queue.recent] : []);
+  let actionError = $state('');
+  let busy = $state(false);
+  async function control(job: string, action: 'cancel' | 'retry') {
+    busy = true;
+    actionError = '';
+    try { await api.controlJob(job, action); await refreshQueue(); }
+    catch (error) { actionError = error instanceof Error ? error.message : 'Queue update failed.'; }
+    finally { busy = false; }
+  }
+
   let visible = $state<'all' | 'active' | 'recent'>('all');
   let filtered = $derived(jobs.filter(job => visible === 'all' ||
     (visible === 'active') === (job.status === 'queued' || job.status === 'running')));
@@ -33,6 +44,7 @@
     <span class="muted">{queue.counts.running} running · {queue.counts.queued} queued</span>
   </div>
 {/if}
+{#if actionError}<p role="alert">{actionError}</p>{/if}
 {#if downloads.queueError}<ErrorState message={downloads.queueError} retry={() => void refreshQueue()} />{/if}
 
 {#if filtered.length}
@@ -43,6 +55,11 @@
           <Download size={17} />
           <a href={withBase(galleryUrl(job.id))}>Gallery #{job.id}<ArrowUpRight size={14} /></a>
           <Badge tone={job.status === 'failed' ? 'danger' : job.status === 'succeeded' ? 'success' : 'warning'}>{job.status}</Badge>
+          {#if job.status === 'queued' || job.status === 'running'}
+            <Button disabled={busy} onclick={() => void control(job.job_id, 'cancel')}>Stop</Button>
+          {:else if job.status === 'failed' || job.status === 'cancelled'}
+            <Button disabled={busy} onclick={() => void control(job.job_id, 'retry')}>Retry</Button>
+          {/if}
           <time datetime={new Date(job.created_at * 1000).toISOString()}>{time(job)}</time>
         </div>
         {#if job.error}<p class="muted">{job.error}</p>{/if}

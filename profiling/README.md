@@ -5,8 +5,8 @@
 ```bash
 git switch feat/backend-v2
 mkdir -p "$HOME/nh-profiling"
-./profiling/run.sh "$HOME/nh-profiling/$(hostname)-$(date +%Y%m%d-%H%M%S)" \
-  baseline=f44e6b0 vnext1=nh-vnext.1
+./profiling/run.sh "$HOME/nh-profiling/$(uname -n)-$(date +%Y%m%d-%H%M%S)" \
+  baseline=f44e6b0 vnext1=nh-vnext.1 vnext2=nh-vnext.2
 ```
 
 每個版本都由指定 commit 的 `server.Dockerfile` 建 image。自訂 Docker 限額可設 `NH_PROFILE_CPUS=2`、`NH_PROFILE_MEMORY=1g`、`NH_PROFILE_CONCURRENCY=4`。兩台請用一致設定。執行中勿同時跑其他壓測或大量磁碟工作。預留至少 2 GiB 可用空間，包含合成種子、每次 trial 的副本與報表。測試容器無外部網路、無正式 volume，模擬資料回應在容器內產生。首次 build 需要拉取 Docker image 與 build 依賴。

@@ -44,3 +44,6 @@ cache:
   access_flush_interval_seconds: 30
   eviction_batch_entries: 128
   min_free_bytes: 67108864
+
+# Set server.low_resource_mode to true and omit download.parallel to use
+# eight download connections by default. Explicit limits take precedence.
